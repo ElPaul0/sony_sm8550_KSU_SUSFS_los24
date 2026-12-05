@@ -29,11 +29,12 @@ on:
 
 env:
   AOSP_TOOLCHAIN_BRANCH: android16
-  # Match LOS 20261122 / known-good Kingo builds (stock uses clang 22 / r596125)
-  # NOTE: r596125 is NOT on android16-release archive path — use toolchain mirror (or commit archive).
+  # Match LOS 20261122 stock (Android 15071444 / clang 22.0.2 based on r596125).
+  # Googlesource +archive truncates (~782M of ~1.09G) → use GitHub release mirror.
   AOSP_CLANG_VERSION: r596125
-  AOSP_CLANG_URL: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/mirror-goog-main-llvm-toolchain-source/clang-r596125.tar.gz
-  AOSP_CLANG_URL_FALLBACK: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/8b6826407e25a197d7cf7ceacab0bf67c11173de/clang-r596125.tar.gz
+  AOSP_CLANG_URL: https://github.com/bachnxuan/aosp_clang_mirror/releases/download/clang-r596125-15071444/clang-r596125.tar.gz
+  AOSP_CLANG_URL_FALLBACK: https://github.com/bachnxuan/aosp_clang_mirror/releases/download/clang-r596125-15241605/clang-r596125.tar.gz
+  AOSP_CLANG_MIN_BYTES: 1000000000
   # Match vermagic style of working Kingo Image (do NOT append -SUSFS)
   KERNEL_LOCALVERSION: android13-5.15-gdb39b3851f98
   # Pin to stock boot commit (uname 5.15.211-gdb39b3851f98), not tip of lineage-24.0
@@ -142,7 +143,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: clang
-          key: clang-${{ env.AOSP_CLANG_VERSION }}-mirror-main
+          key: clang-${{ env.AOSP_CLANG_VERSION }}-15071444-gh
 
       - name: Download Clang
         if: steps.cache-clang.outputs.cache-hit != 'true'
@@ -152,26 +153,45 @@ jobs:
           mkdir -p clang
           TMP=$(mktemp /tmp/clang-XXXXXX.tgz)
           download_ok=0
+          MIN_BYTES="${{ env.AOSP_CLANG_MIN_BYTES }}"
           for URL in "${{ env.AOSP_CLANG_URL }}" "${{ env.AOSP_CLANG_URL_FALLBACK }}"; do
             echo "Trying: $URL" | tee -a error-log-${{ matrix.device }}.txt
-            if curl -fL --retry 3 --retry-delay 2 -o "$TMP" "$URL"; then
-              # gzip magic 1f 8b
-              if [ "$(od -An -tx1 -N2 "$TMP" | tr -d ' ')" = "1f8b" ]; then
-                echo "✓ Downloaded valid gzip ($(du -h "$TMP" | cut -f1))" | tee -a error-log-${{ matrix.device }}.txt
-                download_ok=1
-                break
-              fi
-              echo "⚠ Not gzip (likely HTML error page), trying next URL..." | tee -a error-log-${{ matrix.device }}.txt
-            else
+            rm -f "$TMP"
+            if ! curl -fL --retry 5 --retry-delay 3 --retry-all-errors -o "$TMP" "$URL"; then
               echo "⚠ curl failed for this URL" | tee -a error-log-${{ matrix.device }}.txt
+              continue
             fi
+            BYTES=$(stat -c%s "$TMP")
+            MAGIC=$(od -An -tx1 -N2 "$TMP" | tr -d ' ')
+            echo "Downloaded $BYTES bytes, magic=$MAGIC" | tee -a error-log-${{ matrix.device }}.txt
+            if [ "$MAGIC" != "1f8b" ]; then
+              echo "⚠ Not gzip (HTML/error page?)" | tee -a error-log-${{ matrix.device }}.txt
+              continue
+            fi
+            if [ "$BYTES" -lt "$MIN_BYTES" ]; then
+              echo "⚠ Truncated archive ($BYTES < $MIN_BYTES)" | tee -a error-log-${{ matrix.device }}.txt
+              continue
+            fi
+            if ! gzip -t "$TMP"; then
+              echo "⚠ gzip -t failed (corrupt/truncated)" | tee -a error-log-${{ matrix.device }}.txt
+              continue
+            fi
+            echo "✓ Archive OK ($(du -h "$TMP" | cut -f1))" | tee -a error-log-${{ matrix.device }}.txt
+            download_ok=1
+            break
           done
           if [ "$download_ok" != "1" ]; then
-            echo "✗ ERROR: could not download Clang ${{ env.AOSP_CLANG_VERSION }}" | tee -a error-log-${{ matrix.device }}.txt
+            echo "✗ ERROR: could not download intact Clang ${{ env.AOSP_CLANG_VERSION }}" | tee -a error-log-${{ matrix.device }}.txt
             exit 1
           fi
           tar xz -C clang -f "$TMP"
           rm -f "$TMP"
+          # Some mirrors extract into clang-rXXXX/; flatten if needed
+          if [ ! -x clang/bin/clang ] && [ -x clang/clang-r596125/bin/clang ]; then
+            shopt -s dotglob
+            mv clang/clang-r596125/* clang/
+            rmdir clang/clang-r596125 || true
+          fi
           clang/bin/clang --version | head -1 | tee -a error-log-${{ matrix.device }}.txt
           echo "✓ Clang downloaded and extracted" | tee -a error-log-${{ matrix.device }}.txt
           echo "" >> error-log-${{ matrix.device }}.txt
