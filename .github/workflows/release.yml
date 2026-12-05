@@ -158,12 +158,16 @@ jobs:
       - name: Setup swap
         run: |
           echo "Setting up swap..." | tee -a error-log-${{ matrix.device }}.txt
-          sudo fallocate -l 10G /swapfile
+          # More swap: LTO/link of sm8550 can OOM the ~7GB GHA runner (exit 143)
+          sudo swapoff /swapfile 2>/dev/null || true
+          sudo rm -f /swapfile
+          sudo fallocate -l 32G /swapfile
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile
           sudo swapon /swapfile
           sudo swapon -s
-          echo "✓ Swap configured" | tee -a error-log-${{ matrix.device }}.txt
+          free -h | tee -a error-log-${{ matrix.device }}.txt
+          echo "✓ Swap configured (32G)" | tee -a error-log-${{ matrix.device }}.txt
           echo "" >> error-log-${{ matrix.device }}.txt
 
       - name: Clone SukiSU and SUSFS dependencies
@@ -496,12 +500,11 @@ jobs:
       - name: Pre-build Setup
         run: |
           echo "--- Pre-build Setup ---" | tee -a error-log-${{ matrix.device }}.txt
-          sudo mkdir -p /mnt/tmpfs
-          sudo mount -t tmpfs -o size=10G tmpfs /mnt/tmpfs
-          mkdir -p /mnt/tmpfs/out
-          ln -sf /mnt/tmpfs/out kernel/out
-          echo "✓ tmpfs mounted and linked" | tee -a error-log-${{ matrix.device }}.txt
+          # Do NOT put O=out on tmpfs: LTO/link of vmlinux.o OOMs the GHA runner (exit 143).
+          mkdir -p kernel/out
           df -h | tee -a error-log-${{ matrix.device }}.txt
+          free -h | tee -a error-log-${{ matrix.device }}.txt
+          echo "✓ Disk out/ ready (no tmpfs)" | tee -a error-log-${{ matrix.device }}.txt
           echo "" >> error-log-${{ matrix.device }}.txt
 
       - name: Build kernel
@@ -509,7 +512,7 @@ jobs:
         env:
           MAKE_ARGS:
             O=out LLVM=1 LLVM_IAS=1 ARCH=arm64
-            -j$(nproc --all) CC="ccache clang"
+            -j2 CC="ccache clang"
             CROSS_COMPILE=aarch64-linux-gnu-
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-
             KCFLAGS="-Wframe-larger-than=15000"
@@ -518,11 +521,16 @@ jobs:
           export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
           export PAHOLE=/usr/bin/pahole
           export BTF_DEBUG_INFO=y
-          echo "Building with $(nproc --all) parallel jobs..." | tee -a ../error-log-${{ matrix.device }}.txt
+          echo "Building with -j2 (GHA RAM-safe)..." | tee -a ../error-log-${{ matrix.device }}.txt
           echo "Build started: $(date -u)" | tee -a ../error-log-${{ matrix.device }}.txt
 
           # Generate defconfig and prepare headers (flask.h etc) before full parallel build
           make ${{ env.MAKE_ARGS }} ${{ matrix.device }}_defconfig 2>&1 | tee build.log
+
+          # Safety: force LTO off even if defconfig drifts
+          scripts/config --file out/.config --disable LTO_CLANG_FULL --disable LTO_CLANG_THIN --enable LTO_NONE || true
+          make ${{ env.MAKE_ARGS }} olddefconfig 2>&1 | tee -a build.log
+
           make ${{ env.MAKE_ARGS }} prepare 2>&1 | tee -a build.log
 
           if make ${{ env.MAKE_ARGS }} all 2>&1 | tee -a build.log; then
@@ -531,6 +539,7 @@ jobs:
             echo "✗ ERROR: Kernel build failed!" | tee -a ../error-log-${{ matrix.device }}.txt
             echo "Last 100 lines of build output:" | tee -a ../error-log-${{ matrix.device }}.txt
             tail -100 build.log | tee -a ../error-log-${{ matrix.device }}.txt
+            free -h | tee -a ../error-log-${{ matrix.device }}.txt
             exit 1
           fi
           echo "Build completed: $(date -u)" | tee -a ../error-log-${{ matrix.device }}.txt
