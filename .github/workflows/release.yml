@@ -14,17 +14,27 @@ on:
       enable_susfs:
         description: 'Enable SUSFS'
         required: true
-        default: true
+        default: false
         type: boolean
       enable_zram:
         description: 'Enable ZRAM optimizations (LZ4KD)'
+        required: true
+        default: false
+        type: boolean
+      enable_bbg:
+        description: 'Enable Baseband-guard'
+        required: true
+        default: false
+        type: boolean
+      enable_lto_full:
+        description: 'Clang Full LTO (stock-like; heavy RAM)'
         required: true
         default: true
         type: boolean
       release_version:
         description: 'Release Version'
         required: true
-        default: 'v2.0.0-r1'
+        default: 'v2.0.1-ksu-lto'
         type: string
 
 env:
@@ -49,7 +59,7 @@ jobs:
     name: Build ${{ matrix.device }}
     permissions: { contents: write }
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 240
     env:
       BUILD_SLUG: ${{ github.event.inputs.ksu_variant == 'ReSukiSU' && 'resukisu' || 'sukisu' }}
     strategy:
@@ -210,13 +220,14 @@ jobs:
           # More swap: LTO/link of sm8550 can OOM the ~7GB GHA runner (exit 143)
           sudo swapoff /swapfile 2>/dev/null || true
           sudo rm -f /swapfile
-          sudo fallocate -l 32G /swapfile
+          # Full LTO needs a lot of virtual memory on ~7GB runners
+          sudo fallocate -l 64G /swapfile
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile
           sudo swapon /swapfile
           sudo swapon -s
           free -h | tee -a error-log-${{ matrix.device }}.txt
-          echo "✓ Swap configured (32G)" | tee -a error-log-${{ matrix.device }}.txt
+          echo "✓ Swap configured (64G)" | tee -a error-log-${{ matrix.device }}.txt
           echo "" >> error-log-${{ matrix.device }}.txt
 
       - name: Clone SukiSU and SUSFS dependencies
@@ -315,6 +326,7 @@ jobs:
           echo "" >> ../error-log-${{ matrix.device }}.txt
 
       - name: Add Baseband-guard support
+        if: ${{ github.event.inputs.enable_bbg == 'true' }}
         working-directory: kernel
         run: |
           LOG="../error-log-${{ matrix.device }}.txt"
@@ -574,26 +586,40 @@ jobs:
           export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
           export PAHOLE=/usr/bin/pahole
           export BTF_DEBUG_INFO=y
-          echo "Building with -j2 (GHA RAM-safe)..." | tee -a ../error-log-${{ matrix.device }}.txt
+          echo "Building with -j2..." | tee -a ../error-log-${{ matrix.device }}.txt
           echo "Build started: $(date -u)" | tee -a ../error-log-${{ matrix.device }}.txt
+          free -h | tee -a ../error-log-${{ matrix.device }}.txt
 
           # Generate defconfig and prepare headers (flask.h etc) before full parallel build
           make ${{ env.MAKE_ARGS }} ${{ matrix.device }}_defconfig 2>&1 | tee build.log
 
-          # Safety: force LTO off even if defconfig drifts
-          scripts/config --file out/.config --disable LTO_CLANG_FULL --disable LTO_CLANG_THIN --enable LTO_NONE || true
+          if [ "${{ github.event.inputs.enable_lto_full }}" = "true" ]; then
+            echo "Enabling CONFIG_LTO_CLANG_FULL" | tee -a ../error-log-${{ matrix.device }}.txt
+            scripts/config --file out/.config --disable LTO_NONE --disable LTO_CLANG_THIN --enable LTO_CLANG_FULL || true
+          else
+            echo "Forcing CONFIG_LTO_NONE" | tee -a ../error-log-${{ matrix.device }}.txt
+            scripts/config --file out/.config --disable LTO_CLANG_FULL --disable LTO_CLANG_THIN --enable LTO_NONE || true
+          fi
           make ${{ env.MAKE_ARGS }} olddefconfig 2>&1 | tee -a build.log
+          grep -E 'CONFIG_LTO' out/.config | tee -a ../error-log-${{ matrix.device }}.txt || true
 
           make ${{ env.MAKE_ARGS }} prepare 2>&1 | tee -a build.log
 
+          # Compile parallel; link LTO often OOMs with high -j — finish vmlinux with -j1 if needed
           if make ${{ env.MAKE_ARGS }} all 2>&1 | tee -a build.log; then
             echo "✓ Kernel build completed successfully" | tee -a ../error-log-${{ matrix.device }}.txt
           else
-            echo "✗ ERROR: Kernel build failed!" | tee -a ../error-log-${{ matrix.device }}.txt
-            echo "Last 100 lines of build output:" | tee -a ../error-log-${{ matrix.device }}.txt
-            tail -100 build.log | tee -a ../error-log-${{ matrix.device }}.txt
+            echo "⚠ Parallel build failed — retrying link-heavy targets with -j1" | tee -a ../error-log-${{ matrix.device }}.txt
             free -h | tee -a ../error-log-${{ matrix.device }}.txt
-            exit 1
+            if make O=out LLVM=1 LLVM_IAS=1 ARCH=arm64 -j1 CC="ccache clang" CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- KCFLAGS="-Wframe-larger-than=15000" all 2>&1 | tee -a build.log; then
+              echo "✓ Kernel build completed with -j1 retry" | tee -a ../error-log-${{ matrix.device }}.txt
+            else
+              echo "✗ ERROR: Kernel build failed!" | tee -a ../error-log-${{ matrix.device }}.txt
+              echo "Last 100 lines of build output:" | tee -a ../error-log-${{ matrix.device }}.txt
+              tail -100 build.log | tee -a ../error-log-${{ matrix.device }}.txt
+              free -h | tee -a ../error-log-${{ matrix.device }}.txt
+              exit 1
+            fi
           fi
           echo "Build completed: $(date -u)" | tee -a ../error-log-${{ matrix.device }}.txt
           echo "" >> ../error-log-${{ matrix.device }}.txt
@@ -617,6 +643,8 @@ jobs:
           echo "KernelSU Variant: ${{ github.event.inputs.ksu_variant }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "SUSFS Enabled: ${{ github.event.inputs.enable_susfs }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "ZRAM/LZ4KD Enabled: ${{ github.event.inputs.enable_zram }}" | tee -a build-info-${{ matrix.device }}.txt
+          echo "BBG Enabled: ${{ github.event.inputs.enable_bbg }}" | tee -a build-info-${{ matrix.device }}.txt
+          echo "LTO Full: ${{ github.event.inputs.enable_lto_full }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "Release Version: ${{ github.event.inputs.release_version }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "Build Date: $(date -u)" | tee -a build-info-${{ matrix.device }}.txt
           echo "Kernel Version: ${{ env.KERNEL_VERSION }}" | tee -a build-info-${{ matrix.device }}.txt
@@ -840,6 +868,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Replace existing tag/release if re-running with same version
+          if gh release view "${{ env.RELEASE_TAG }}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release ${{ env.RELEASE_TAG }} exists — deleting to recreate"
+            gh release delete "${{ env.RELEASE_TAG }}" --repo "${{ github.repository }}" --yes --cleanup-tag || true
+          fi
           gh release create "${{ env.RELEASE_TAG }}" \
             --repo "${{ github.repository }}" \
             --title "${{ env.RELEASE_NAME }}" \
