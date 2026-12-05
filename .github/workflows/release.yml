@@ -34,7 +34,7 @@ on:
       release_version:
         description: 'Release Version'
         required: true
-        default: 'v2.0.1-ksu-lto'
+        default: 'v2.0.2-ksu-min'
         type: string
 
 env:
@@ -45,12 +45,14 @@ env:
   AOSP_CLANG_URL: https://github.com/bachnxuan/aosp_clang_mirror/releases/download/clang-r596125-15071444/clang-r596125.tar.gz
   AOSP_CLANG_URL_FALLBACK: https://github.com/bachnxuan/aosp_clang_mirror/releases/download/clang-r596125-15241605/clang-r596125.tar.gz
   AOSP_CLANG_MIN_BYTES: 1000000000
-  # Match vermagic style of working Kingo Image (do NOT append -SUSFS)
-  KERNEL_LOCALVERSION: android13-5.15-gdb39b3851f98
+  # Exact stock UTS suffix (uname 5.15.211-gdb39b3851f98) — NOT Kingo-style android13-5.15-…
+  KERNEL_LOCALVERSION: gdb39b3851f98
   # Pin to stock boot commit (uname 5.15.211-gdb39b3851f98), not tip of lineage-24.0
   KERNEL_REF: db39b3851f981d5ef933437758e662cfa272a007
   ANDROID_VERSION: android13
   KERNEL_VERSION: 5.15
+  # SukiSU builtin @ 2026-11-15 (Kingo-era); avoid tip LSM/heuristic/KPM defaults
+  SUKISU_PIN: 4bec532dd447e2852aa8932afa768255350c103a
   SUSFS_RESUKISU_PIN: main
   RESUKISU_PIN: main
 
@@ -315,14 +317,15 @@ jobs:
 
           if [ "${{ github.event.inputs.ksu_variant }}" == "ReSukiSU" ]; then
             SETUP_URL="https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh"
-            BRANCH="-s ${{ env.RESUKISU_PIN }}"
+            # curl|bash -s <pin> → $1 for setup.sh
+            SETUP_PIN="${{ env.RESUKISU_PIN }}"
           else
             SETUP_URL="https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh"
-            BRANCH="-s builtin"
+            SETUP_PIN="${{ env.SUKISU_PIN }}"
           fi
-          echo "Using setup: $SETUP_URL ($BRANCH)" | tee -a ../error-log-${{ matrix.device }}.txt
+          echo "Using setup: $SETUP_URL (pin=$SETUP_PIN)" | tee -a ../error-log-${{ matrix.device }}.txt
 
-          if curl -LSs "$SETUP_URL" | bash $BRANCH 2>&1 | tee -a ../error-log-${{ matrix.device }}.txt; then
+          if curl -LSs "$SETUP_URL" | bash -s -- "$SETUP_PIN" 2>&1 | tee -a ../error-log-${{ matrix.device }}.txt; then
             echo "✓ ${{ github.event.inputs.ksu_variant }} setup completed" | tee -a ../error-log-${{ matrix.device }}.txt
           else
             echo "✗ ERROR: ${{ github.event.inputs.ksu_variant }} setup failed!" | tee -a ../error-log-${{ matrix.device }}.txt
@@ -436,10 +439,11 @@ jobs:
           echo "" >> ../error-log-${{ matrix.device }}.txt
 
       - name: Apply task_mmu.c fix for android13-5.15
+        if: ${{ github.event.inputs.enable_susfs == 'true' }}
         working-directory: kernel
         run: |
           echo "--- Applying task_mmu.c Fix ---" | tee -a ../error-log-${{ matrix.device }}.txt
-          # Apply the fix if needed
+          # SusFS maps path only — skip on KSU-only bisect builds
           if grep -qxF $'\t\tgoto show_pad;' ./fs/proc/task_mmu.c; then
             sed -i -e 's/goto show_pad;/return 0;/' ./fs/proc/task_mmu.c
             # Remove the unused label to fix -Werror=unused-label
@@ -479,10 +483,15 @@ jobs:
           DEFCONFIG="arch/arm64/configs/${{ matrix.device }}_defconfig"
           echo "Using defconfig: $DEFCONFIG" | tee -a ../error-log-${{ matrix.device }}.txt
 
+          # Minimal KSU-only: no SusFS / KPM / BBR / TMPFS noise (bisect bootloop)
           echo "CONFIG_KSU=y" >> "$DEFCONFIG"
+          echo "# CONFIG_KPM is not set" >> "$DEFCONFIG"
+          echo "# CONFIG_KSU_SUSFS is not set" >> "$DEFCONFIG"
           echo "CONFIG_KSU_SUSFS_SUS_SU=n" >> "$DEFCONFIG"
 
           if [ "${{ github.event.inputs.enable_susfs }}" == "true" ]; then
+            # undo the explicit disable above
+            sed -i '/# CONFIG_KSU_SUSFS is not set/d' "$DEFCONFIG"
             echo "CONFIG_KSU_SUSFS=y" >> "$DEFCONFIG"
             echo "CONFIG_KSU_SUSFS_SUS_PATH=y" >> "$DEFCONFIG"
             echo "CONFIG_KSU_SUSFS_SUS_MOUNT=y" >> "$DEFCONFIG"
@@ -511,19 +520,8 @@ jobs:
             echo "CONFIG_CRYPTO_LZO=y" >> "$DEFCONFIG"
           fi
 
-          echo "CONFIG_TMPFS_XATTR=y" >> "$DEFCONFIG"
-          echo "CONFIG_TMPFS_POSIX_ACL=y" >> "$DEFCONFIG"
-          echo "CONFIG_IP_NF_TARGET_TTL=y" >> "$DEFCONFIG"
-          echo "CONFIG_IP6_NF_TARGET_HL=y" >> "$DEFCONFIG"
-          echo "CONFIG_IP6_NF_MATCH_HL=y" >> "$DEFCONFIG"
-          echo "CONFIG_TCP_CONG_ADVANCED=y" >> "$DEFCONFIG"
-          echo "CONFIG_TCP_CONG_BBR=y" >> "$DEFCONFIG"
-          echo "CONFIG_NET_SCH_FQ=y" >> "$DEFCONFIG"
-          echo "CONFIG_DEFAULT_BBR=y" >> "$DEFCONFIG"
-          echo "CONFIG_TCP_CONG_BIC=n" >> "$DEFCONFIG"
-          echo "CONFIG_TCP_CONG_WESTWOOD=n" >> "$DEFCONFIG"
-          echo "CONFIG_TCP_CONG_HTCP=n" >> "$DEFCONFIG"
-          echo "✓ Kernel configuration completed" | tee -a ../error-log-${{ matrix.device }}.txt
+          # Intentionally NOT enabling BBR/TMPFS overrides — keep stock cubic/defaults
+          echo "✓ Kernel configuration completed (minimal KSU)" | tee -a ../error-log-${{ matrix.device }}.txt
           echo "" >> ../error-log-${{ matrix.device }}.txt
 
       - name: Update kernel version string
@@ -531,14 +529,16 @@ jobs:
         run: |
           echo "--- Kernel Version String ---" | tee -a ../error-log-${{ matrix.device }}.txt
           DEFCONFIG="arch/arm64/configs/${{ matrix.device }}_defconfig"
-          # Keep Kingo-compatible vermagic; do not append -SUSFS (breaks vendor_dlkm match)
+          # Exact stock vermagic: 5.15.211-gdb39b3851f98 (no android13-5.15- prefix, no +)
           FEATURES="${{ env.KERNEL_LOCALVERSION }}"
 
-          # Set version via defconfig - disable auto and set full string
           sed -i 's/CONFIG_LOCALVERSION_AUTO=y/CONFIG_LOCALVERSION_AUTO=n/' "$DEFCONFIG"
           sed -i "s|CONFIG_LOCALVERSION=\".*\"|CONFIG_LOCALVERSION=\"-${FEATURES}\"|" "$DEFCONFIG"
-          # Suppress -dirty / + suffixes from setlocalversion
+          # Suppress -dirty and + suffixes from setlocalversion
           sed -i "s/printf '%s' -dirty/printf '%s' ''/" scripts/setlocalversion
+          sed -i "s/printf '%s' +/printf '%s' ''/" scripts/setlocalversion
+          # Also nuke any leftover + append patterns
+          sed -i 's/echo +/echo /g' scripts/setlocalversion || true
           echo "✓ Kernel version: -${FEATURES}" | tee -a ../error-log-${{ matrix.device }}.txt
           echo "" >> ../error-log-${{ matrix.device }}.txt
 
@@ -612,8 +612,24 @@ jobs:
             echo "Forcing CONFIG_LTO_NONE" | tee -a ../error-log-${{ matrix.device }}.txt
             scripts/config --file out/.config --disable LTO_CLANG_FULL --disable LTO_CLANG_THIN --enable LTO_NONE || true
           fi
+
+          # Force-disable KPM always (Kingo-off; tip/defaults have bitten us with bootloop)
+          scripts/config --file out/.config --disable KPM || true
+          if [ "${{ github.event.inputs.enable_susfs }}" != "true" ]; then
+            scripts/config --file out/.config --disable KSU_SUSFS || true
+          fi
+          # New tip-only options if present on newer pins — keep off for minimal bisect
+          scripts/config --file out/.config --disable KSU_LSM_SECURITY_HOOKS || true
+          scripts/config --file out/.config --disable KSU_HEURISTIC_IN_TREE_BUILD || true
+
           make ${{ env.MAKE_ARGS }} olddefconfig 2>&1 | tee -a build.log
-          grep -E 'CONFIG_LTO' out/.config | tee -a ../error-log-${{ matrix.device }}.txt || true
+          # Re-assert after olddefconfig (defaults can flip SUSFS/KPM back on)
+          scripts/config --file out/.config --disable KPM || true
+          if [ "${{ github.event.inputs.enable_susfs }}" != "true" ]; then
+            scripts/config --file out/.config --disable KSU_SUSFS || true
+          fi
+          make ${{ env.MAKE_ARGS }} olddefconfig 2>&1 | tee -a build.log
+          grep -E 'CONFIG_LTO|CONFIG_KPM|CONFIG_KSU|CONFIG_LOCALVERSION|CONFIG_DEFAULT_TCP' out/.config | tee -a ../error-log-${{ matrix.device }}.txt || true
 
           make ${{ env.MAKE_ARGS }} prepare 2>&1 | tee -a build.log
 
@@ -657,6 +673,7 @@ jobs:
           echo "ZRAM/LZ4KD Enabled: ${{ github.event.inputs.enable_zram }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "BBG Enabled: ${{ github.event.inputs.enable_bbg }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "LTO Full: ${{ github.event.inputs.enable_lto_full }}" | tee -a build-info-${{ matrix.device }}.txt
+          echo "SukiSU Pin: ${{ env.SUKISU_PIN }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "Release Version: ${{ github.event.inputs.release_version }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "Build Date: $(date -u)" | tee -a build-info-${{ matrix.device }}.txt
           echo "Kernel Version: ${{ env.KERNEL_VERSION }}" | tee -a build-info-${{ matrix.device }}.txt
