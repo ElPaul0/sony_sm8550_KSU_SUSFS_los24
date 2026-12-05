@@ -77,8 +77,12 @@ jobs:
           remove-docker-images: 'true'
           remove-large-packages: 'true'
           remove-swapfile: 'true'
-          remove-cached-tools: 'false'
-          verbose: 'true'
+          remove-cached-tools: 'true'
+          # verbose floods runner diag logs → ENOSPC on CodeQL purge
+          verbose: 'false'
+
+      - name: Show free disk
+        run: df -hT; free -h
 
       - name: Install packages
         env:
@@ -217,17 +221,25 @@ jobs:
       - name: Setup swap
         run: |
           echo "Setting up swap..." | tee -a error-log-${{ matrix.device }}.txt
-          # More swap: LTO/link of sm8550 can OOM the ~7GB GHA runner (exit 143)
-          sudo swapoff /swapfile 2>/dev/null || true
-          sudo rm -f /swapfile
-          # Full LTO needs a lot of virtual memory on ~7GB runners
-          sudo fallocate -l 64G /swapfile
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+          # LTO/link of sm8550 OOMs ~7GB runners (exit 143). Prefer /mnt (larger).
+          sudo swapoff -a 2>/dev/null || true
+          sudo rm -f /swapfile /mnt/swapfile
+          df -hT | tee -a error-log-${{ matrix.device }}.txt
+          SWAP_PATH=/mnt/swapfile
+          SWAP_SIZE=48G
+          # Keep headroom on /mnt for build artifacts if free space is tight
+          FREE_G=$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')
+          if [ "${FREE_G:-0}" -lt 55 ]; then
+            SWAP_SIZE=24G
+            echo "⚠ /mnt free ${FREE_G}G → using ${SWAP_SIZE} swap" | tee -a error-log-${{ matrix.device }}.txt
+          fi
+          sudo fallocate -l "$SWAP_SIZE" "$SWAP_PATH"
+          sudo chmod 600 "$SWAP_PATH"
+          sudo mkswap "$SWAP_PATH"
+          sudo swapon "$SWAP_PATH"
           sudo swapon -s
           free -h | tee -a error-log-${{ matrix.device }}.txt
-          echo "✓ Swap configured (64G)" | tee -a error-log-${{ matrix.device }}.txt
+          echo "✓ Swap configured (${SWAP_SIZE} at ${SWAP_PATH})" | tee -a error-log-${{ matrix.device }}.txt
           echo "" >> error-log-${{ matrix.device }}.txt
 
       - name: Clone SukiSU and SUSFS dependencies
