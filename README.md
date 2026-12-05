@@ -1,78 +1,69 @@
-# LineageOS 23.2 Custom Kernel - SukiSU Ultra for the Sony Xperia 1 V & Sony Xperia 5 V
-<img src="https://github.com/spacealtctrl/sm8550_SukiSU_SUSFS/blob/main/assets/sonysuki.png" alt="SukiSU Ultra" width="100" height="150"/>
+# Sony sm8550 — LineageOS 24 + SukiSU Nova + SUSFS
 
-## Requirements
-- **ROM**: LineageOS 23.2 / crDroid 12.11 (Android 16)
-- **Device**: Sony Xperia 1 V (pdx234) / Sony Xperia 5 V (pdx237)
-- **Recovery**: [TWRP](https://xdaforums.com/t/recovery-unofficial-updated-teamwin-recovery-project-3-7-1-for-xperia-1v-03-20-2024.4662645/)
+Custom kernel build for **Sony Xperia 1 V (`pdx234`)** (5 V / `pdx237` defconfig kept for later).
 
-## Features
-- **SukiSU Ultra**
-- **SUSFS (ඞ) 2.1.0**
-- **[Baseband-guard](https://github.com/vc-teahouse/Baseband-guard)**
-- **KPM**
-- **BBR TCP**
-- **LZ4KD**
-- **LZ4 1.10.0** - Upgraded
+Private fork of [Kingo64/sony_sm8550_KSU_SUSFS](https://github.com/Kingo64/sony_sm8550_KSU_SUSFS), itself based on [planktonzp](https://github.com/planktonzp/a16_sony_sm8550_SukiSU_SUSFS) / [spacealtctrl](https://github.com/spacealtctrl/a16_sony_sm8550_SukiSU_SUSFS).
 
-## Installation
-1. Ensure you're running **LineageOS 23.2 / crDroid 12.11**
-2. Download the latest release from [Releases](../../releases)
-3. Boot into custom recovery ([TWRP](https://xdaforums.com/t/recovery-unofficial-updated-teamwin-recovery-project-3-7-1-for-xperia-1v-03-20-2024.4662645/))
-4. Flash the AnyKernel3 zip
-5. Install the SukiSU Manager APK
-6. Reboot
+## Goal
 
-⚠️ **Warning**: Use [Horizon Kernel Flasher](https://github.com/libxzr/HorizonKernelFlasher) only when flashing on the fly.
+Match the **stock LineageOS 24 boot** as closely as possible, while integrating current **SukiSU Nova** + **SUSFS**, to keep Play Integrity / RCS stable and recover deep mount hiding that Magisk cannot match.
 
-📃 **Note**: In SUS SU Mode 2, it may show as disabled or incompatible because non-kprobe hooks are used during compilation, which are no longer needed.
+## Target
 
-## Build Variants
-- **Stable Branch** (`susfs-main`) - Tested and stable
-- **Dev Branch** (`susfs-test`) - Latest features, may be unstable
+| Item | Value |
+|------|--------|
+| Device | Xperia 1 V — `pdx234` / XQ-DQ54 |
+| ROM | LineageOS **24.0** (tested against nightly **20261122**) |
+| Kernel tree | [`LineageOS/android_kernel_sony_sm8550`](https://github.com/LineageOS/android_kernel_sony_sm8550) `@ lineage-24.0` |
+| Defconfig | Extracted from stock `boot.img` (LOS 20261122) |
+| Root | **SukiSU Nova** (`builtin` hooks) |
+| Hide | **SUSFS** — `simonpunk/susfs4ksu` branch `gki-android13-5.15` |
 
-## Build Options
-- **SUSFS** - Enable/disable filesystem hiding
-- **KPM** - Enable/disable Kernel Patch Module
-- **ZRAM** - Enable/disable LZ4KD optimizations
+## Features (build pipeline)
 
-## Credits, Acknowledgments & Thanks
-A post from someone called 'DeadEnd91' on XDA which made me decide to take on this project.
+- SukiSU Nova (replaces SukiSU Ultra)
+- SUSFS (filesystem / mount view hiding)
+- Baseband-guard LSM
+- Optional ZRAM LZ4KD optimizations
+- AnyKernel3 flashable zip + `Image`
 
-This wouldn't be possible without the amazing work from:
+## Build (GitHub Actions)
 
-### Core Contributors
-- **[tiann](https://github.com/tiann)** - Original KernelSU creator
-- **[ShirkNeko](https://github.com/ShirkNeko)** - SukiSU Ultra development and patches
-- **[simonpunk](https://gitlab.com/simonpunk)** - SUSFS development
-- **[zzh20188](https://github.com/zzh20188)** - LZ4 1.10.0 upgrade patches and improvements
-- **[vc-teahouse](https://github.com/vc-teahouse)** - Baseband-guard LSM development
-- **[Tools-cx-app](https://github.com/Tools-cx-app)** - Kernel patches repository
-- **[WildKernels](https://github.com/WildKernels/AnyKernel3)** - AnyKernel3 branch
+1. Repo → **Actions** → workflow **Release** → **Run workflow**
+2. Suggested inputs:
+   - KernelSU Variant: `SukiSU`
+   - Enable SUSFS: `true`
+   - Enable ZRAM: `true`
+   - Release Version: e.g. `v0.1.0-los24-r1`
+3. Artifacts / release assets: `AnyKernel3-pdx234-*.zip`, `Image-pdx234`, `build-info-pdx234.txt`
 
-### Special Thanks
-- **LineageOS Team** - For the LineageOS 23.2 kernel source
-- **Sony Open Devices Project** - For device support
-- **[sidex15](https://github.com/sidex15)** - SUSFS module development
-- **[libxzr](https://github.com/libxzr)** - Horizon Kernel Flasher
-- **[osm0sis](https://github.com/osm0sis)** - Original AnyKernel3
+Local builds are preferred for iteration (ccache + reused clang); Actions is fine for smoke tests.
 
-### Community
-- All testers and users who provided feedback
-- The KernelSU community for continuous support
-- Android kernel development community
+## Install (once a build exists)
 
-## Resources
-- **Manager**: [SukiSU-Ultra](https://github.com/SukiSU-Ultra/SukiSU-Ultra)
-- **Modules**: [ksu_module_susfs](https://github.com/sidex15/ksu_module_susfs)
-- **Baseband-guard**: [vc-teahouse/Baseband-guard](https://github.com/vc-teahouse/Baseband-guard)
-- **Support**: Open an issue in this repository
+1. Run **LineageOS 24.0** matching the build base (or same kernel tree era)
+2. Download `AnyKernel3-pdx234-*.zip` from Releases / Artifacts
+3. Flash via recovery **or** fastbootd (preferred if Windows bootloader USB drivers are flaky)
+4. Install **[SukiSU Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)** manager APK
+5. Reboot → install `susfs4ksu` module if needed → configure hide scope
+
+Keep a **stock `boot.img`** from your LOS nightly for rollback.
+
+## Status
+
+Work in progress. First LOS 24 + Nova rebase; expect iteration on SusFS fixups / boot stability.
+
+## Credits
+
+- [Kingo64](https://github.com/Kingo64/sony_sm8550_KSU_SUSFS) — workflow & Sony SusFS fixups
+- [planktonzp](https://github.com/planktonzp/a16_sony_sm8550_SukiSU_SUSFS) / [spacealtctrl](https://github.com/spacealtctrl/a16_sony_sm8550_SukiSU_SUSFS) — original sm8550 SukiSU+SUSFS line
+- [SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova) / ShirkNeko — root solution
+- [simonpunk](https://gitlab.com/simonpunk/susfs4ksu) — SUSFS
+- [sidex15](https://github.com/sidex15/ksu_module_susfs) — SUSFS userspace module
+- [vc-teahouse](https://github.com/vc-teahouse/Baseband-guard) — Baseband-guard
+- LineageOS & Sony Open Devices — kernel / device trees
+- [tiann](https://github.com/tiann/KernelSU) — original KernelSU
 
 ## License
-This kernel is based on the Linux kernel and inherits its GPLv2 license. All modifications are also released under GPLv2.
 
-## Disclaimer
-This kernel is provided as-is without any warranty. Use at your own risk. Always backup your data before flashing custom kernels.
-
----
-[![Website](https://img.shields.io/badge/Website-spacealtctrl.net-blue?logo=firefoxbrowser&logoColor=white)](https://spacealtctrl.net)
+Linux kernel modifications: **GPLv2**. Use at your own risk; always keep a stock boot backup.
