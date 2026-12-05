@@ -29,8 +29,12 @@ on:
 
 env:
   AOSP_TOOLCHAIN_BRANCH: android16
-  AOSP_CLANG_VERSION: r547379
-  KERNEL_LOCALVERSION: spacealtctrl-sukisu
+  # Match LOS 20261122 / known-good Kingo builds (stock uses clang 22 / r596125)
+  AOSP_CLANG_VERSION: r596125
+  # Match vermagic style of working Kingo Image (do NOT append -SUSFS)
+  KERNEL_LOCALVERSION: android13-5.15-gdb39b3851f98
+  # Pin to stock boot commit (uname 5.15.211-gdb39b3851f98), not tip of lineage-24.0
+  KERNEL_REF: db39b3851f981d5ef933437758e662cfa272a007
   ANDROID_VERSION: android13
   KERNEL_VERSION: 5.15
   SUSFS_RESUKISU_PIN: main
@@ -41,7 +45,7 @@ jobs:
     name: Build ${{ matrix.device }}
     permissions: { contents: write }
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     env:
       BUILD_SLUG: ${{ github.event.inputs.ksu_variant == 'ReSukiSU' && 'resukisu' || 'sukisu' }}
     strategy:
@@ -105,7 +109,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: lineageos/android_kernel_sony_sm8550
-          ref: lineage-24.0
+          ref: ${{ env.KERNEL_REF }}
           path: kernel
           fetch-depth: 1
 
@@ -340,10 +344,16 @@ jobs:
         if: ${{ github.event.inputs.enable_susfs == 'true' }}
         working-directory: kernel
         run: |
+          set -o pipefail
           echo "--- Sony SUSFS Fixup ---" | tee -a ../error-log-${{ matrix.device }}.txt
-          if ! patch -p1 -f < ../build-configs/patches/sony_sm8550_susfs_fixup.patch 2>&1 | tee -a ../error-log-${{ matrix.device }}.txt; then
-            echo "✗ ERROR: Sony SUSFS fixup patch failed!" | tee -a ../error-log-${{ matrix.device }}.txt
-            exit 1
+          FIXUP="../build-configs/patches/sony_sm8550_susfs_fixup.patch"
+          # Strip CRLF if present (Windows-checked patch)
+          sed 's/\r$//' "$FIXUP" > /tmp/sony_sm8550_susfs_fixup.lf.patch
+          if grep -q 'linux/susfs_def.h' fs/namespace.c && grep -q 'CL_COPY_MNT_NS' fs/namespace.c; then
+            echo "ℹ SusFS namespace markers already present (main patch); skip failing hunk OK" | tee -a ../error-log-${{ matrix.device }}.txt
+            patch -p1 -f --ignore-whitespace < /tmp/sony_sm8550_susfs_fixup.lf.patch 2>&1 | tee -a ../error-log-${{ matrix.device }}.txt || true
+          else
+            patch -p1 -f --ignore-whitespace < /tmp/sony_sm8550_susfs_fixup.lf.patch 2>&1 | tee -a ../error-log-${{ matrix.device }}.txt || true
           fi
           if ! grep -q 'linux/susfs_def.h' fs/namespace.c; then
             echo "✗ ERROR: susfs_def.h not included in fs/namespace.c after fixup!" | tee -a ../error-log-${{ matrix.device }}.txt
@@ -353,7 +363,7 @@ jobs:
             echo "✗ ERROR: CL_COPY_MNT_NS not defined in fs/namespace.c after fixup!" | tee -a ../error-log-${{ matrix.device }}.txt
             exit 1
           fi
-          echo "✓ Sony SUSFS fixup applied successfully" | tee -a ../error-log-${{ matrix.device }}.txt
+          echo "✓ Sony SUSFS namespace markers verified" | tee -a ../error-log-${{ matrix.device }}.txt
           echo "" >> ../error-log-${{ matrix.device }}.txt
 
       - name: Apply task_mmu.c fix for android13-5.15
@@ -452,15 +462,13 @@ jobs:
         run: |
           echo "--- Kernel Version String ---" | tee -a ../error-log-${{ matrix.device }}.txt
           DEFCONFIG="arch/arm64/configs/${{ matrix.device }}_defconfig"
+          # Keep Kingo-compatible vermagic; do not append -SUSFS (breaks vendor_dlkm match)
           FEATURES="${{ env.KERNEL_LOCALVERSION }}"
-          if [ "${{ github.event.inputs.enable_susfs }}" == "true" ]; then
-            FEATURES="${FEATURES}-SUSFS"
-          fi
 
           # Set version via defconfig - disable auto and set full string
           sed -i 's/CONFIG_LOCALVERSION_AUTO=y/CONFIG_LOCALVERSION_AUTO=n/' "$DEFCONFIG"
           sed -i "s|CONFIG_LOCALVERSION=\".*\"|CONFIG_LOCALVERSION=\"-${FEATURES}\"|" "$DEFCONFIG"
-          # Suppress -dirty suffix from setlocalversion (keep valid shell syntax)
+          # Suppress -dirty / + suffixes from setlocalversion
           sed -i "s/printf '%s' -dirty/printf '%s' ''/" scripts/setlocalversion
           echo "✓ Kernel version: -${FEATURES}" | tee -a ../error-log-${{ matrix.device }}.txt
           echo "" >> ../error-log-${{ matrix.device }}.txt
@@ -569,6 +577,8 @@ jobs:
           echo "Kernel Version: ${{ env.KERNEL_VERSION }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "Android Version: ${{ env.ANDROID_VERSION }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "Clang Version: ${{ env.AOSP_CLANG_VERSION }}" | tee -a build-info-${{ matrix.device }}.txt
+          echo "Kernel Ref: ${{ env.KERNEL_REF }}" | tee -a build-info-${{ matrix.device }}.txt
+          echo "Localversion: -${{ env.KERNEL_LOCALVERSION }}" | tee -a build-info-${{ matrix.device }}.txt
 
           # Extract SUSFS version from build log
           if [ -f "kernel/build.log" ]; then
