@@ -315,60 +315,93 @@ jobs:
       - name: Add KernelSU variant
         working-directory: kernel
         run: |
-          echo "--- Adding ${{ github.event.inputs.ksu_variant }} ---" | tee -a ../error-log-${{ matrix.device }}.txt
+          set -euo pipefail
+          LOG="../error-log-${{ matrix.device }}.txt"
+          echo "--- Adding ${{ github.event.inputs.ksu_variant }} ---" | tee -a "$LOG"
 
+          # Tip setup.sh clones an unreliable mirror and silently falls back to main
+          # (main Makefile is out-of-tree only — no KSU_VERSION). Clone GitHub + pin ourselves.
+          if [ -d drivers ]; then
+            DRIVER_DIR="drivers"
+          elif [ -d common/drivers ]; then
+            DRIVER_DIR="common/drivers"
+          else
+            echo "✗ ERROR: drivers/ directory not found" | tee -a "$LOG"
+            exit 1
+          fi
+          DRIVER_MAKEFILE="$DRIVER_DIR/Makefile"
+          DRIVER_KCONFIG="$DRIVER_DIR/Kconfig"
+
+          rm -rf KernelSU
           if [ "${{ github.event.inputs.ksu_variant }}" == "ReSukiSU" ]; then
-            SETUP_URL="https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh"
-            # curl|bash -s <pin> → $1 for setup.sh
+            KSU_REPO="https://github.com/ReSukiSU/ReSukiSU.git"
             SETUP_PIN="${{ env.RESUKISU_PIN }}"
           else
-            SETUP_URL="https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh"
+            KSU_REPO="https://github.com/SukiSU-Nova/SukiSU-Nova.git"
             SETUP_PIN="${{ env.SUKISU_PIN }}"
           fi
-          echo "Using setup: $SETUP_URL (pin=$SETUP_PIN)" | tee -a ../error-log-${{ matrix.device }}.txt
-
-          if curl -LSs "$SETUP_URL" | bash -s -- "$SETUP_PIN" 2>&1 | tee -a ../error-log-${{ matrix.device }}.txt; then
-            echo "✓ ${{ github.event.inputs.ksu_variant }} setup completed" | tee -a ../error-log-${{ matrix.device }}.txt
-          else
-            echo "✗ ERROR: ${{ github.event.inputs.ksu_variant }} setup failed!" | tee -a ../error-log-${{ matrix.device }}.txt
+          echo "Cloning $KSU_REPO @ $SETUP_PIN" | tee -a "$LOG"
+          # Exact pin fetch from GitHub (tip setup.sh uses a mirror that lacks this SHA)
+          mkdir KernelSU
+          git -C KernelSU init 2>&1 | tee -a "$LOG"
+          git -C KernelSU remote add origin "$KSU_REPO"
+          if ! git -C KernelSU fetch --depth=1 origin "$SETUP_PIN" 2>&1 | tee -a "$LOG"; then
+            echo "✗ ERROR: fetch $SETUP_PIN failed from $KSU_REPO" | tee -a "$LOG"
             exit 1
           fi
+          git -C KernelSU checkout --detach FETCH_HEAD 2>&1 | tee -a "$LOG"
+          GOT_SHA="$(git -C KernelSU rev-parse HEAD)"
+          echo "KernelSU HEAD=$GOT_SHA" | tee -a "$LOG"
+          case "$GOT_SHA" in
+            ${SETUP_PIN}*) echo "✓ Pin verified" | tee -a "$LOG" ;;
+            *)
+              if [ "$SETUP_PIN" = "main" ]; then
+                echo "✓ On main ($GOT_SHA)" | tee -a "$LOG"
+              else
+                echo "✗ ERROR: HEAD $GOT_SHA does not match pin $SETUP_PIN" | tee -a "$LOG"
+                exit 1
+              fi
+              ;;
+          esac
+          test -f KernelSU/kernel/Makefile || { echo "✗ ERROR: KernelSU/kernel/Makefile missing after checkout" | tee -a "$LOG"; exit 1; }
+          test -f KernelSU/kernel/Kconfig || { echo "✗ ERROR: KernelSU/kernel/Kconfig missing after checkout" | tee -a "$LOG"; exit 1; }
 
-          if [ ! -d "KernelSU" ]; then
-            echo "✗ ERROR: KernelSU directory not found!" | tee -a ../error-log-${{ matrix.device }}.txt
-            exit 1
-          else
-            echo "✓ KernelSU directory verified" | tee -a ../error-log-${{ matrix.device }}.txt
-          fi
+          # Wire drivers/kernelsu like official setup.sh
+          ln -sfn "$(realpath --relative-to="$DRIVER_DIR" "KernelSU/kernel")" "$DRIVER_DIR/kernelsu"
+          echo "✓ Symlink $DRIVER_DIR/kernelsu -> KernelSU/kernel" | tee -a "$LOG"
+          grep -q "kernelsu" "$DRIVER_MAKEFILE" \
+            || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$DRIVER_MAKEFILE"
+          grep -q 'source "drivers/kernelsu/Kconfig"' "$DRIVER_KCONFIG" \
+            || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' "$DRIVER_KCONFIG"
+          echo "✓ KernelSU wired into drivers Makefile/Kconfig" | tee -a "$LOG"
 
           # Lock KSU_VERSION to manager APK versionCode (avoids HMA 35000 vs 35138 mismatch)
           KSU_MK="KernelSU/kernel/Makefile"
           LOCK_VER="${{ env.KSU_MANAGER_VERSION_CODE }}"
-          if [ -f "$KSU_MK" ]; then
-            echo "Locking KSU_VERSION to ${LOCK_VER}..." | tee -a ../error-log-${{ matrix.device }}.txt
-            # In-place replace of dynamic git-count formula (must stay before ccflags-y += -DKSU_VERSION=)
-            if grep -qE '^KSU_VERSION\s*:=' "$KSU_MK"; then
-              sed -i -E "s/^KSU_VERSION\s*:=.*/KSU_VERSION := ${LOCK_VER}/" "$KSU_MK"
-            else
-              echo "✗ ERROR: KSU_VERSION assignment not found in $KSU_MK" | tee -a ../error-log-${{ matrix.device }}.txt
-              exit 1
-            fi
-            # Neutralize inputs too (belt and suspenders if formula somehow remains)
-            sed -i -E "s/^VERSION_BASE\s*:=.*/VERSION_BASE := ${LOCK_VER}/" "$KSU_MK" || true
-            sed -i -E 's/^VERSION_OFFSET\s*:=.*/VERSION_OFFSET := 0/' "$KSU_MK" || true
-            sed -i -E 's/^VERSION_TAG\s*:=.*/VERSION_TAG := 3.0.0/' "$KSU_MK" || true
-            grep -nE '^(KSU_VERSION|VERSION_BASE|VERSION_OFFSET|VERSION_TAG)\s*:=' "$KSU_MK" | tee -a ../error-log-${{ matrix.device }}.txt
-            if grep -qE "^KSU_VERSION\s*:=\s*${LOCK_VER}\s*$" "$KSU_MK"; then
-              echo "✓ KSU version locked to ${LOCK_VER}" | tee -a ../error-log-${{ matrix.device }}.txt
-            else
-              echo "✗ ERROR: KSU_VERSION lock failed" | tee -a ../error-log-${{ matrix.device }}.txt
-              exit 1
-            fi
-          else
-            echo "✗ ERROR: KernelSU Makefile not found — cannot lock version" | tee -a ../error-log-${{ matrix.device }}.txt
+          if [ ! -f "$KSU_MK" ]; then
+            echo "✗ ERROR: $KSU_MK missing" | tee -a "$LOG"
             exit 1
           fi
-          echo "" >> ../error-log-${{ matrix.device }}.txt
+          echo "Locking KSU_VERSION to ${LOCK_VER}..." | tee -a "$LOG"
+          # Dump version-related lines for CI debug
+          grep -nE 'KSU_VERSION|VERSION_BASE|VERSION_OFFSET|VERSION_TAG' "$KSU_MK" | head -30 | tee -a "$LOG" || true
+          if grep -qE '^KSU_VERSION\s*:=' "$KSU_MK"; then
+            sed -i -E "s/^KSU_VERSION\s*:=.*/KSU_VERSION := ${LOCK_VER}/" "$KSU_MK"
+          else
+            echo "✗ ERROR: KSU_VERSION assignment not found in $KSU_MK (wrong tree?)" | tee -a "$LOG"
+            exit 1
+          fi
+          sed -i -E "s/^VERSION_BASE\s*:=.*/VERSION_BASE := ${LOCK_VER}/" "$KSU_MK" || true
+          sed -i -E 's/^VERSION_OFFSET\s*:=.*/VERSION_OFFSET := 0/' "$KSU_MK" || true
+          sed -i -E 's/^VERSION_TAG\s*:=.*/VERSION_TAG := 3.0.0/' "$KSU_MK" || true
+          grep -nE '^(KSU_VERSION|VERSION_BASE|VERSION_OFFSET|VERSION_TAG)\s*:=' "$KSU_MK" | tee -a "$LOG"
+          if grep -qE "^KSU_VERSION\s*:=\s*${LOCK_VER}\s*$" "$KSU_MK"; then
+            echo "✓ KSU version locked to ${LOCK_VER}" | tee -a "$LOG"
+          else
+            echo "✗ ERROR: KSU_VERSION lock failed" | tee -a "$LOG"
+            exit 1
+          fi
+          echo "" >> "$LOG"
 
       - name: Add Baseband-guard support
         if: ${{ github.event.inputs.enable_bbg == 'true' }}
