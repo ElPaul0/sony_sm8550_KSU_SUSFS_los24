@@ -14,7 +14,7 @@ on:
       enable_susfs:
         description: 'Enable SUSFS'
         required: true
-        default: false
+        default: true
         type: boolean
       enable_zram:
         description: 'Enable ZRAM optimizations (LZ4KD)'
@@ -34,7 +34,7 @@ on:
       release_version:
         description: 'Release Version'
         required: true
-        default: 'v2.0.2-ksu-min'
+        default: 'v2.0.3-ksu-susfs'
         type: string
 
 env:
@@ -53,6 +53,8 @@ env:
   KERNEL_VERSION: 5.15
   # SukiSU builtin @ 2026-11-15 (Kingo-era); avoid tip LSM/heuristic/KPM defaults
   SUKISU_PIN: 4bec532dd447e2852aa8932afa768255350c103a
+  # Lock driver versionCode to official Nova v3.0.0 manager APK (35000)
+  KSU_MANAGER_VERSION_CODE: '35000'
   SUSFS_RESUKISU_PIN: main
   RESUKISU_PIN: main
 
@@ -338,6 +340,34 @@ jobs:
           else
             echo "✓ KernelSU directory verified" | tee -a ../error-log-${{ matrix.device }}.txt
           fi
+
+          # Lock KSU_VERSION to manager APK versionCode (avoids HMA 35000 vs 35138 mismatch)
+          KSU_MK="KernelSU/kernel/Makefile"
+          LOCK_VER="${{ env.KSU_MANAGER_VERSION_CODE }}"
+          if [ -f "$KSU_MK" ]; then
+            echo "Locking KSU_VERSION to ${LOCK_VER}..." | tee -a ../error-log-${{ matrix.device }}.txt
+            # In-place replace of dynamic git-count formula (must stay before ccflags-y += -DKSU_VERSION=)
+            if grep -qE '^KSU_VERSION\s*:=' "$KSU_MK"; then
+              sed -i -E "s/^KSU_VERSION\s*:=.*/KSU_VERSION := ${LOCK_VER}/" "$KSU_MK"
+            else
+              echo "✗ ERROR: KSU_VERSION assignment not found in $KSU_MK" | tee -a ../error-log-${{ matrix.device }}.txt
+              exit 1
+            fi
+            # Neutralize inputs too (belt and suspenders if formula somehow remains)
+            sed -i -E "s/^VERSION_BASE\s*:=.*/VERSION_BASE := ${LOCK_VER}/" "$KSU_MK" || true
+            sed -i -E 's/^VERSION_OFFSET\s*:=.*/VERSION_OFFSET := 0/' "$KSU_MK" || true
+            sed -i -E 's/^VERSION_TAG\s*:=.*/VERSION_TAG := 3.0.0/' "$KSU_MK" || true
+            grep -nE '^(KSU_VERSION|VERSION_BASE|VERSION_OFFSET|VERSION_TAG)\s*:=' "$KSU_MK" | tee -a ../error-log-${{ matrix.device }}.txt
+            if grep -qE "^KSU_VERSION\s*:=\s*${LOCK_VER}\s*$" "$KSU_MK"; then
+              echo "✓ KSU version locked to ${LOCK_VER}" | tee -a ../error-log-${{ matrix.device }}.txt
+            else
+              echo "✗ ERROR: KSU_VERSION lock failed" | tee -a ../error-log-${{ matrix.device }}.txt
+              exit 1
+            fi
+          else
+            echo "✗ ERROR: KernelSU Makefile not found — cannot lock version" | tee -a ../error-log-${{ matrix.device }}.txt
+            exit 1
+          fi
           echo "" >> ../error-log-${{ matrix.device }}.txt
 
       - name: Add Baseband-guard support
@@ -483,15 +513,12 @@ jobs:
           DEFCONFIG="arch/arm64/configs/${{ matrix.device }}_defconfig"
           echo "Using defconfig: $DEFCONFIG" | tee -a ../error-log-${{ matrix.device }}.txt
 
-          # Minimal KSU-only: no SusFS / KPM / BBR / TMPFS noise (bisect bootloop)
+          # Keep working baseline: KPM off, stock TCP, no BBR/TMPFS noise
           echo "CONFIG_KSU=y" >> "$DEFCONFIG"
           echo "# CONFIG_KPM is not set" >> "$DEFCONFIG"
-          echo "# CONFIG_KSU_SUSFS is not set" >> "$DEFCONFIG"
           echo "CONFIG_KSU_SUSFS_SUS_SU=n" >> "$DEFCONFIG"
 
           if [ "${{ github.event.inputs.enable_susfs }}" == "true" ]; then
-            # undo the explicit disable above
-            sed -i '/# CONFIG_KSU_SUSFS is not set/d' "$DEFCONFIG"
             echo "CONFIG_KSU_SUSFS=y" >> "$DEFCONFIG"
             echo "CONFIG_KSU_SUSFS_SUS_PATH=y" >> "$DEFCONFIG"
             echo "CONFIG_KSU_SUSFS_SUS_MOUNT=y" >> "$DEFCONFIG"
@@ -506,6 +533,9 @@ jobs:
             echo "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y" >> "$DEFCONFIG"
             echo "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y" >> "$DEFCONFIG"
             echo "CONFIG_KSU_SUSFS_OPEN_REDIRECT=y" >> "$DEFCONFIG"
+            echo "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y" >> "$DEFCONFIG"
+          else
+            echo "# CONFIG_KSU_SUSFS is not set" >> "$DEFCONFIG"
           fi
 
           if [ "${{ github.event.inputs.enable_zram }}" == "true" ]; then
@@ -521,7 +551,7 @@ jobs:
           fi
 
           # Intentionally NOT enabling BBR/TMPFS overrides — keep stock cubic/defaults
-          echo "✓ Kernel configuration completed (minimal KSU)" | tee -a ../error-log-${{ matrix.device }}.txt
+          echo "✓ Kernel configuration completed (KSU + optional SusFS)" | tee -a ../error-log-${{ matrix.device }}.txt
           echo "" >> ../error-log-${{ matrix.device }}.txt
 
       - name: Update kernel version string
@@ -613,19 +643,23 @@ jobs:
             scripts/config --file out/.config --disable LTO_CLANG_FULL --disable LTO_CLANG_THIN --enable LTO_NONE || true
           fi
 
-          # Force-disable KPM always (Kingo-off; tip/defaults have bitten us with bootloop)
+          # Force-disable KPM always (bootloop culprit on tip)
           scripts/config --file out/.config --disable KPM || true
-          if [ "${{ github.event.inputs.enable_susfs }}" != "true" ]; then
+          if [ "${{ github.event.inputs.enable_susfs }}" = "true" ]; then
+            scripts/config --file out/.config --enable KSU_SUSFS || true
+          else
             scripts/config --file out/.config --disable KSU_SUSFS || true
           fi
-          # New tip-only options if present on newer pins — keep off for minimal bisect
+          # Tip-only options — keep off on this pin/bisect line
           scripts/config --file out/.config --disable KSU_LSM_SECURITY_HOOKS || true
           scripts/config --file out/.config --disable KSU_HEURISTIC_IN_TREE_BUILD || true
 
           make ${{ env.MAKE_ARGS }} olddefconfig 2>&1 | tee -a build.log
-          # Re-assert after olddefconfig (defaults can flip SUSFS/KPM back on)
+          # Re-assert after olddefconfig
           scripts/config --file out/.config --disable KPM || true
-          if [ "${{ github.event.inputs.enable_susfs }}" != "true" ]; then
+          if [ "${{ github.event.inputs.enable_susfs }}" = "true" ]; then
+            scripts/config --file out/.config --enable KSU_SUSFS || true
+          else
             scripts/config --file out/.config --disable KSU_SUSFS || true
           fi
           make ${{ env.MAKE_ARGS }} olddefconfig 2>&1 | tee -a build.log
@@ -674,6 +708,7 @@ jobs:
           echo "BBG Enabled: ${{ github.event.inputs.enable_bbg }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "LTO Full: ${{ github.event.inputs.enable_lto_full }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "SukiSU Pin: ${{ env.SUKISU_PIN }}" | tee -a build-info-${{ matrix.device }}.txt
+          echo "KSU VersionCode Lock: ${{ env.KSU_MANAGER_VERSION_CODE }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "Release Version: ${{ github.event.inputs.release_version }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "Build Date: $(date -u)" | tee -a build-info-${{ matrix.device }}.txt
           echo "Kernel Version: ${{ env.KERNEL_VERSION }}" | tee -a build-info-${{ matrix.device }}.txt
