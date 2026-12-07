@@ -1,0 +1,240 @@
+diff --git a/kernel/Kbuild b/kernel/Kbuild
+index 6abe7e9..87bdc98 100644
+--- a/kernel/Kbuild
++++ b/kernel/Kbuild
+@@ -280,3 +280,12 @@ ccflags-y += -Wno-strict-prototypes -Wno-int-conversion -Wno-gcc-compat -Wno-mis
+ ccflags-y += -Wno-declaration-after-statement -Wno-unused-function
+ 
+ # Keep a new line here!! Because someone may append config
++
++## For susfs stuff ##
++ifeq ($(shell test -e $(srctree)/fs/susfs.c; echo $$?),0)
++$(eval SUSFS_VERSION=$(shell cat $(srctree)/include/linux/susfs.h | grep -E '^#define SUSFS_VERSION' | cut -d' ' -f3 | sed 's/"//g'))
++$(info -- SUSFS_VERSION: $(SUSFS_VERSION))
++else
++$(info -- You have not integrated susfs in your kernel yet.)
++$(info -- Read: https://gitlab.com/simonpunk/susfs4ksu)
++endif
+diff --git a/kernel/core/init.c b/kernel/core/init.c
+index 29b4438..700572d 100644
+--- a/kernel/core/init.c
++++ b/kernel/core/init.c
+@@ -32,6 +32,9 @@
+ #include "infra/symbol_resolver.h"
+ #include "preinit/preinit.h"
+ #include "extension/extension.h"
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/susfs.h>
++#endif
+ 
+ #if defined(__x86_64__) && !defined(CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER)
+ #include <asm/cpufeature.h>
+@@ -146,6 +149,10 @@ int __init kernelsu_init(void)
+         return -ENOSYS;
+     }
+ 
++#ifdef CONFIG_KSU_SUSFS
++    susfs_init();
++#endif
++
+     pr_info("initializing symbol resolver\n");
+     ksu_init_symbol_resolver();
+ 
+diff --git a/kernel/supercall/dispatch.c b/kernel/supercall/dispatch.c
+index 90f6bf6..f31d81b 100644
+--- a/kernel/supercall/dispatch.c
++++ b/kernel/supercall/dispatch.c
+@@ -35,6 +35,9 @@
+ #include "extension/umount_paths.h"
+ #include "extension/version_spoof.h"
+ 
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/susfs.h>
++#endif
+ static int do_grant_root(void __user *arg)
+ {
+     int ret;
+@@ -153,6 +156,9 @@ static int do_report_event(void __user *arg)
+             } else {
+                 pr_info("boot_complete triggered\n");
+                 on_boot_completed();
++#ifdef CONFIG_KSU_SUSFS
++                susfs_start_sdcard_monitor_fn();
++#endif
+             }
+         }
+         break;
+@@ -747,6 +753,97 @@ static int do_get_full_version(void __user *arg)
+     return 0;
+ }
+ 
++
++#ifdef CONFIG_KSU_SUSFS
++int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg)
++{
++    if (magic1 != KSU_INSTALL_MAGIC1) {
++        return -EINVAL;
++    }
++
++    // If magic2 is susfs and current process is root
++    if (magic2 == SUSFS_MAGIC && current_uid().val == 0) {
++        switch (cmd) {
++#ifdef CONFIG_KSU_SUSFS_SUS_PATH
++        case CMD_SUSFS_ADD_SUS_PATH:
++            susfs_add_sus_path(arg);
++            return 0;
++        case CMD_SUSFS_ADD_SUS_PATH_LOOP:
++            susfs_add_sus_path_loop(arg);
++            return 0;
++        case CMD_SUSFS_SET_SUS_PATH_UID_FILTER:
++            susfs_set_sus_path_uid_filter(arg);
++            return 0;
++#endif // CONFIG_KSU_SUSFS_SUS_PATH
++#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++        case CMD_SUSFS_HIDE_SUS_MNTS_FOR_NON_SU_PROCS:
++            susfs_set_hide_sus_mnts_for_non_su_procs(arg);
++            return 0;
++#endif // CONFIG_KSU_SUSFS_SUS_MOUNT
++#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
++        case CMD_SUSFS_ADD_SUS_KSTAT:
++            susfs_add_sus_kstat(arg);
++            return 0;
++        case CMD_SUSFS_UPDATE_SUS_KSTAT:
++            susfs_update_sus_kstat(arg);
++            return 0;
++        case CMD_SUSFS_ADD_SUS_KSTAT_STATICALLY:
++            susfs_add_sus_kstat(arg);
++            return 0;
++#endif // CONFIG_KSU_SUSFS_SUS_KSTAT
++#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
++        case CMD_SUSFS_SET_UNAME:
++            susfs_set_uname(arg);
++            return 0;
++#endif // CONFIG_KSU_SUSFS_SPOOF_UNAME
++#ifdef CONFIG_KSU_SUSFS_ENABLE_LOG
++        case CMD_SUSFS_ENABLE_LOG:
++            susfs_enable_log(arg);
++            return 0;
++#endif // CONFIG_KSU_SUSFS_ENABLE_LOG
++#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
++        case CMD_SUSFS_SET_CMDLINE_OR_BOOTCONFIG:
++            susfs_set_cmdline_or_bootconfig(arg);
++            return 0;
++#endif // CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
++#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
++        case CMD_SUSFS_ADD_OPEN_REDIRECT:
++            susfs_add_open_redirect(arg);
++            return 0;
++#endif // CONFIG_KSU_SUSFS_OPEN_REDIRECT
++#ifdef CONFIG_KSU_SUSFS_SUS_MAP
++        case CMD_SUSFS_ADD_SUS_MAP:
++            susfs_add_sus_map(arg);
++            return 0;
++#endif // CONFIG_KSU_SUSFS_SUS_MAP
++#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
++        case CMD_SUSFS_SET_PRIORITY_UID_FILTER:
++            susfs_set_priority_uid_filter(arg);
++            return 0;
++#endif // CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
++        case CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING:
++            susfs_set_avc_log_spoofing(arg);
++            return 0;
++        case CMD_SUSFS_SHOW_ENABLED_FEATURES:
++            susfs_get_enabled_features(arg);
++            return 0;
++        case CMD_SUSFS_SHOW_VARIANT:
++            susfs_show_variant(arg);
++            return 0;
++        case CMD_SUSFS_SHOW_VERSION:
++            susfs_show_version(arg);
++            return 0;
++        default:
++            return -EINVAL;
++        }
++    }
++
++    if (magic2 == KSU_INSTALL_MAGIC2)
++        return ksu_supercall_reboot_handler(arg);
++
++    return -EINVAL;
++}
++#endif
+ // 101. HOOK_TYPE - Get hook type
+ static int do_get_hook_type(void __user *arg)
+ {
+diff --git a/kernel/supercall/supercall.c b/kernel/supercall/supercall.c
+index f7d2d8c..96fae6c 100644
+--- a/kernel/supercall/supercall.c
++++ b/kernel/supercall/supercall.c
+@@ -114,6 +114,26 @@ static void ksu_install_fd_tw_func(struct callback_head *cb)
+     kfree(tw);
+ }
+ 
++#ifdef CONFIG_KSU_SUSFS
++int ksu_supercall_reboot_handler(void __user **arg)
++{
++    struct ksu_install_fd_tw *tw;
++
++    tw = kzalloc(sizeof(*tw), GFP_KERNEL);
++    if (!tw)
++        return 0;
++
++    tw->outp = (int __user *)(*arg);
++    tw->cb.func = ksu_install_fd_tw_func;
++
++    if (task_work_add(current, &tw->cb, TWA_RESUME)) {
++        kfree(tw);
++        pr_warn("install fd add task_work failed\n");
++    }
++
++    return 0;
++}
++#else
+ static int reboot_handler_pre(struct kprobe *p, struct pt_regs *regs)
+ {
+     struct pt_regs *real_regs = PT_REAL_REGS(regs);
+@@ -144,9 +164,13 @@ static struct kprobe reboot_kp = {
+     .symbol_name = REBOOT_SYMBOL,
+     .pre_handler = reboot_handler_pre,
+ };
++#endif
+ 
+ void __init ksu_supercalls_init(void)
+ {
++#ifdef CONFIG_KSU_SUSFS
++    ksu_supercall_dump_commands();
++#else
+     int rc;
+ 
+     ksu_supercall_dump_commands();
+@@ -157,10 +181,13 @@ void __init ksu_supercalls_init(void)
+     } else {
+         pr_info("reboot kprobe registered successfully\n");
+     }
++#endif
+ }
+ 
+ void __exit ksu_supercalls_exit(void)
+ {
++#ifndef CONFIG_KSU_SUSFS
+     unregister_kprobe(&reboot_kp);
++#endif
+     ksu_supercall_cleanup_state();
+-}
++}
+\ No newline at end of file
+diff --git a/kernel/supercall/supercall.h b/kernel/supercall/supercall.h
+index 4728b17..7ddcc34 100644
+--- a/kernel/supercall/supercall.h
++++ b/kernel/supercall/supercall.h
+@@ -24,6 +24,10 @@ int ksu_install_fd(void);
+ int ksu_install_su_fd(void);
+ bool ksu_is_su_session_fd(const struct file *filp);
+ 
++#ifdef CONFIG_KSU_SUSFS
++int ksu_supercall_reboot_handler(void __user **arg);
++#endif
++
+ void ksu_supercalls_init(void);
+ void ksu_supercalls_exit(void);
+ #endif // __KSU_H_SUPERCALL

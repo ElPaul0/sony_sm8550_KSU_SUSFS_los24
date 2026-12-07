@@ -3,16 +3,8 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
-      ksu_variant:
-        description: 'KernelSU Variant'
-        required: true
-        default: 'SukiSU'
-        type: choice
-        options:
-          - SukiSU
-          - ReSukiSU
       enable_susfs:
-        description: 'Enable SUSFS'
+        description: 'Enable SUSFS (simonpunk VFS + Kaze ABI restore)'
         required: true
         default: true
         type: boolean
@@ -34,7 +26,7 @@ on:
       release_version:
         description: 'Release Version'
         required: true
-        default: 'v2.0.3-ksu-susfs'
+        default: 'v1.0.0-kaze-susfs'
         type: string
 
 env:
@@ -51,12 +43,10 @@ env:
   KERNEL_REF: db39b3851f981d5ef933437758e662cfa272a007
   ANDROID_VERSION: android13
   KERNEL_VERSION: 5.15
-  # SukiSU builtin @ 2026-11-15 (Kingo-era); avoid tip LSM/heuristic/KPM defaults
-  SUKISU_PIN: 4bec532dd447e2852aa8932afa768255350c103a
-  # Lock driver versionCode to official Nova v3.0.0 manager APK (35000)
-  KSU_MANAGER_VERSION_CODE: '35000'
-  SUSFS_RESUKISU_PIN: main
-  RESUKISU_PIN: main
+  # KazeSU release tag (manager APK versionCode 35056)
+  KAZE_PIN: v1.0.1
+  KSU_MANAGER_VERSION_CODE: '35056'
+  BUILD_SLUG: kaze
 
 jobs:
   build:
@@ -64,8 +54,6 @@ jobs:
     permissions: { contents: write }
     runs-on: ubuntu-latest
     timeout-minutes: 240
-    env:
-      BUILD_SLUG: ${{ github.event.inputs.ksu_variant == 'ReSukiSU' && 'resukisu' || 'sukisu' }}
     strategy:
       matrix:
         device: [pdx234]
@@ -217,8 +205,8 @@ jobs:
       - name: Cache ccache
         uses: hendrikmuhs/ccache-action@v1.2
         with:
-          key: kernel-${{ matrix.device }}-sukisu
-          restore-keys: kernel-${{ matrix.device }}-sukisu
+          key: kernel-${{ matrix.device }}-kaze
+          restore-keys: kernel-${{ matrix.device }}-kaze
           max-size: 3G
           save: true
 
@@ -246,34 +234,22 @@ jobs:
           echo "✓ Swap configured (${SWAP_SIZE} at ${SWAP_PATH})" | tee -a error-log-${{ matrix.device }}.txt
           echo "" >> error-log-${{ matrix.device }}.txt
 
-      - name: Clone SukiSU and SUSFS dependencies
+      - name: Clone SusFS and optional ZRAM dependencies
         run: |
           echo "--- Cloning Dependencies ---" | tee -a error-log-${{ matrix.device }}.txt
-          echo "Cloning SukiSU and SUSFS dependencies in parallel..."
 
           SUSFS_BRANCH="gki-${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}"
           echo "Using SUSFS branch: $SUSFS_BRANCH" | tee -a error-log-${{ matrix.device }}.txt
 
-          # ShirkNeko/susfs4ksu is no longer public — simonpunk is the primary source
+          # ShirkNeko/susfs4ksu is no longer public — simonpunk is the primary VFS source.
+          # Kaze manager/ksud have SusFS UI, but kernel still needs these patches + ABI restore.
           git clone --depth=1 https://gitlab.com/simonpunk/susfs4ksu.git -b "$SUSFS_BRANCH" 2>&1 | tee -a error-log-${{ matrix.device }}.txt
 
           git clone --depth=1 https://github.com/WildKernels/kernel_patches.git 2>&1 | tee -a error-log-${{ matrix.device }}.txt &
-
           git clone https://github.com/SukiSU-Nova/SukiSU_patch.git 2>&1 | tee -a error-log-${{ matrix.device }}.txt &
-
           git clone --depth=1 https://github.com/zzh20188/GKI_KernelSU_SUSFS.git zzh_patches 2>&1 | tee -a error-log-${{ matrix.device }}.txt &
           wait
           echo "✓ Dependencies cloned successfully" | tee -a error-log-${{ matrix.device }}.txt
-
-          # Verify SukiSU_patch was cloned
-          if [ -d "SukiSU_patch" ]; then
-            echo "✓ SukiSU_patch repository verified" | tee -a error-log-${{ matrix.device }}.txt
-            ls -la SukiSU_patch/ | tee -a error-log-${{ matrix.device }}.txt
-          else
-            echo "✗ ERROR: SukiSU_patch repository not found!" | tee -a error-log-${{ matrix.device }}.txt
-            exit 1
-          fi
-
           echo "" >> error-log-${{ matrix.device }}.txt
 
       - name: Upgrade LZ4 to version 1.10.0 (Official Method)
@@ -312,15 +288,14 @@ jobs:
           fi
           echo "" >> ../error-log-${{ matrix.device }}.txt
 
-      - name: Add KernelSU variant
+      - name: Add KazeSU
         working-directory: kernel
         run: |
           set -euo pipefail
           LOG="../error-log-${{ matrix.device }}.txt"
-          echo "--- Adding ${{ github.event.inputs.ksu_variant }} ---" | tee -a "$LOG"
+          echo "--- Adding KazeSU ${{ env.KAZE_PIN }} ---" | tee -a "$LOG"
 
-          # Tip setup.sh clones an unreliable mirror and silently falls back to main
-          # (main Makefile is out-of-tree only — no KSU_VERSION). Clone GitHub + pin ourselves.
+          # setup.sh clones an unreliable zako mirror — clone GitHub + pin ourselves.
           if [ -d drivers ]; then
             DRIVER_DIR="drivers"
           elif [ -d common/drivers ]; then
@@ -333,38 +308,40 @@ jobs:
           DRIVER_KCONFIG="$DRIVER_DIR/Kconfig"
 
           rm -rf KernelSU
-          if [ "${{ github.event.inputs.ksu_variant }}" == "ReSukiSU" ]; then
-            KSU_REPO="https://github.com/ReSukiSU/ReSukiSU.git"
-            SETUP_PIN="${{ env.RESUKISU_PIN }}"
-          else
-            KSU_REPO="https://github.com/SukiSU-Nova/SukiSU-Nova.git"
-            SETUP_PIN="${{ env.SUKISU_PIN }}"
-          fi
+          KSU_REPO="https://github.com/KazeSU/KazeSU.git"
+          SETUP_PIN="${{ env.KAZE_PIN }}"
           echo "Cloning $KSU_REPO @ $SETUP_PIN" | tee -a "$LOG"
-          # Exact pin fetch from GitHub (tip setup.sh uses a mirror that lacks this SHA)
           mkdir KernelSU
           git -C KernelSU init 2>&1 | tee -a "$LOG"
           git -C KernelSU remote add origin "$KSU_REPO"
-          if ! git -C KernelSU fetch --depth=1 origin "$SETUP_PIN" 2>&1 | tee -a "$LOG"; then
-            echo "✗ ERROR: fetch $SETUP_PIN failed from $KSU_REPO" | tee -a "$LOG"
-            exit 1
+          if ! git -C KernelSU fetch --depth=1 origin "refs/tags/${SETUP_PIN}:refs/tags/${SETUP_PIN}" 2>&1 | tee -a "$LOG"; then
+            echo "tag fetch failed — trying bare ref $SETUP_PIN" | tee -a "$LOG"
+            if ! git -C KernelSU fetch --depth=1 origin "$SETUP_PIN" 2>&1 | tee -a "$LOG"; then
+              echo "✗ ERROR: fetch $SETUP_PIN failed from $KSU_REPO" | tee -a "$LOG"
+              exit 1
+            fi
           fi
           git -C KernelSU checkout --detach FETCH_HEAD 2>&1 | tee -a "$LOG"
           GOT_SHA="$(git -C KernelSU rev-parse HEAD)"
-          echo "KernelSU HEAD=$GOT_SHA" | tee -a "$LOG"
-          case "$GOT_SHA" in
-            ${SETUP_PIN}*) echo "✓ Pin verified" | tee -a "$LOG" ;;
-            *)
-              if [ "$SETUP_PIN" = "main" ]; then
-                echo "✓ On main ($GOT_SHA)" | tee -a "$LOG"
-              else
-                echo "✗ ERROR: HEAD $GOT_SHA does not match pin $SETUP_PIN" | tee -a "$LOG"
-                exit 1
-              fi
-              ;;
-          esac
-          test -f KernelSU/kernel/Makefile || { echo "✗ ERROR: KernelSU/kernel/Makefile missing after checkout" | tee -a "$LOG"; exit 1; }
+          GOT_DESC="$(git -C KernelSU describe --tags --exact-match 2>/dev/null || true)"
+          echo "KernelSU HEAD=$GOT_SHA tag=${GOT_DESC:-unknown}" | tee -a "$LOG"
+          test -f KernelSU/kernel/Kbuild || { echo "✗ ERROR: KernelSU/kernel/Kbuild missing after checkout" | tee -a "$LOG"; exit 1; }
           test -f KernelSU/kernel/Kconfig || { echo "✗ ERROR: KernelSU/kernel/Kconfig missing after checkout" | tee -a "$LOG"; exit 1; }
+
+          # Kaze dropped SusFS reboot ABI from dispatch; restore Nova-compatible handlers
+          # so simonpunk VFS patches can call ksu_handle_sys_reboot().
+          if [ "${{ github.event.inputs.enable_susfs }}" = "true" ]; then
+            FIXUP="../build-configs/patches/kaze_v1.0.1_susfs_restore.patch"
+            sed 's/\r$//' "$FIXUP" > /tmp/kaze_susfs_restore.lf.patch
+            echo "Applying Kaze SusFS ABI restore..." | tee -a "$LOG"
+            if ! git -C KernelSU apply /tmp/kaze_susfs_restore.lf.patch 2>&1 | tee -a "$LOG"; then
+              echo "✗ ERROR: Kaze SusFS restore patch failed" | tee -a "$LOG"
+              exit 1
+            fi
+            grep -q 'ksu_handle_sys_reboot' KernelSU/kernel/supercall/dispatch.c \
+              || { echo "✗ ERROR: ksu_handle_sys_reboot missing after restore" | tee -a "$LOG"; exit 1; }
+            echo "✓ Kaze SusFS ABI restored" | tee -a "$LOG"
+          fi
 
           # Wire drivers/kernelsu like official setup.sh
           ln -sfn "$(realpath --relative-to="$DRIVER_DIR" "KernelSU/kernel")" "$DRIVER_DIR/kernelsu"
@@ -373,30 +350,24 @@ jobs:
             || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$DRIVER_MAKEFILE"
           grep -q 'source "drivers/kernelsu/Kconfig"' "$DRIVER_KCONFIG" \
             || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' "$DRIVER_KCONFIG"
-          echo "✓ KernelSU wired into drivers Makefile/Kconfig" | tee -a "$LOG"
+          echo "✓ KazeSU wired into drivers Makefile/Kconfig" | tee -a "$LOG"
 
-          # Lock KSU_VERSION to manager APK versionCode (avoids HMA 35000 vs 35138 mismatch)
-          KSU_MK="KernelSU/kernel/Makefile"
+          # Lock KSU_VERSION in Kbuild (Kaze moved version out of Makefile)
+          KSU_KB="KernelSU/kernel/Kbuild"
           LOCK_VER="${{ env.KSU_MANAGER_VERSION_CODE }}"
-          if [ ! -f "$KSU_MK" ]; then
-            echo "✗ ERROR: $KSU_MK missing" | tee -a "$LOG"
+          echo "Locking KSU_VERSION to ${LOCK_VER} in $KSU_KB..." | tee -a "$LOG"
+          grep -nE 'KSU_VERSION|VERSION_BASE|VERSION_OFFSET|VERSION_TAG' "$KSU_KB" | head -30 | tee -a "$LOG" || true
+          if ! grep -qE '^KSU_VERSION\s*:=' "$KSU_KB"; then
+            echo "✗ ERROR: KSU_VERSION assignment not found in $KSU_KB" | tee -a "$LOG"
             exit 1
           fi
-          echo "Locking KSU_VERSION to ${LOCK_VER}..." | tee -a "$LOG"
-          # Dump version-related lines for CI debug
-          grep -nE 'KSU_VERSION|VERSION_BASE|VERSION_OFFSET|VERSION_TAG' "$KSU_MK" | head -30 | tee -a "$LOG" || true
-          if grep -qE '^KSU_VERSION\s*:=' "$KSU_MK"; then
-            sed -i -E "s/^KSU_VERSION\s*:=.*/KSU_VERSION := ${LOCK_VER}/" "$KSU_MK"
-          else
-            echo "✗ ERROR: KSU_VERSION assignment not found in $KSU_MK (wrong tree?)" | tee -a "$LOG"
-            exit 1
-          fi
-          sed -i -E "s/^VERSION_BASE\s*:=.*/VERSION_BASE := ${LOCK_VER}/" "$KSU_MK" || true
-          sed -i -E 's/^VERSION_OFFSET\s*:=.*/VERSION_OFFSET := 0/' "$KSU_MK" || true
-          sed -i -E 's/^VERSION_TAG\s*:=.*/VERSION_TAG := 3.0.0/' "$KSU_MK" || true
-          grep -nE '^(KSU_VERSION|VERSION_BASE|VERSION_OFFSET|VERSION_TAG)\s*:=' "$KSU_MK" | tee -a "$LOG"
-          if grep -qE "^KSU_VERSION\s*:=\s*${LOCK_VER}\s*$" "$KSU_MK"; then
-            echo "✓ KSU version locked to ${LOCK_VER}" | tee -a "$LOG"
+          sed -i -E "s/^KSU_VERSION\s*:=.*/KSU_VERSION := ${LOCK_VER}/" "$KSU_KB"
+          sed -i -E "s/^VERSION_BASE\s*:=.*/VERSION_BASE := ${LOCK_VER}/" "$KSU_KB" || true
+          sed -i -E 's/^VERSION_OFFSET\s*:=.*/VERSION_OFFSET := 0/' "$KSU_KB" || true
+          sed -i -E 's/^VERSION_TAG\s*:=.*/VERSION_TAG := 1.0.1/' "$KSU_KB" || true
+          grep -nE '^(KSU_VERSION|VERSION_BASE|VERSION_OFFSET|VERSION_TAG)\s*:=' "$KSU_KB" | tee -a "$LOG"
+          if grep -qE "^KSU_VERSION\s*:=\s*${LOCK_VER}\s*$" "$KSU_KB"; then
+            echo "✓ KazeSU version locked to ${LOCK_VER}" | tee -a "$LOG"
           else
             echo "✗ ERROR: KSU_VERSION lock failed" | tee -a "$LOG"
             exit 1
@@ -454,7 +425,7 @@ jobs:
           fi
           echo "" >> error-log-${{ matrix.device }}.txt
 
-      - name: Apply SUSFS patches for SukiSU
+      - name: Apply SUSFS VFS patches (simonpunk)
         if: ${{ github.event.inputs.enable_susfs == 'true' }}
         working-directory: kernel
         run: |
@@ -615,7 +586,7 @@ jobs:
           git rm --cached KernelSU 2>/dev/null || true
 
           git add .
-          if git commit -m "Applied SukiSU patches and configurations" 2>&1 | tee -a ../error-log-${{ matrix.device }}.txt; then
+          if git commit -m "Applied KazeSU + SusFS patches and configurations" 2>&1 | tee -a ../error-log-${{ matrix.device }}.txt; then
             echo "✓ Git commit successful" | tee -a ../error-log-${{ matrix.device }}.txt
           else
             echo "ℹ Git commit not needed or failed (continuing)" | tee -a ../error-log-${{ matrix.device }}.txt
@@ -683,9 +654,8 @@ jobs:
           else
             scripts/config --file out/.config --disable KSU_SUSFS || true
           fi
-          # Tip-only options — keep off on this pin/bisect line
-          scripts/config --file out/.config --disable KSU_LSM_SECURITY_HOOKS || true
-          scripts/config --file out/.config --disable KSU_HEURISTIC_IN_TREE_BUILD || true
+          # Keep experimental Kaze options off
+          scripts/config --file out/.config --disable KSU_KPROBES_HIDE || true
 
           make ${{ env.MAKE_ARGS }} olddefconfig 2>&1 | tee -a build.log
           # Re-assert after olddefconfig
@@ -735,12 +705,12 @@ jobs:
         run: |
           echo "=== Build Configuration Summary ===" | tee build-info-${{ matrix.device }}.txt
           echo "Device: ${{ matrix.device }}" | tee -a build-info-${{ matrix.device }}.txt
-          echo "KernelSU Variant: ${{ github.event.inputs.ksu_variant }}" | tee -a build-info-${{ matrix.device }}.txt
+          echo "KernelSU Variant: KazeSU" | tee -a build-info-${{ matrix.device }}.txt
           echo "SUSFS Enabled: ${{ github.event.inputs.enable_susfs }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "ZRAM/LZ4KD Enabled: ${{ github.event.inputs.enable_zram }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "BBG Enabled: ${{ github.event.inputs.enable_bbg }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "LTO Full: ${{ github.event.inputs.enable_lto_full }}" | tee -a build-info-${{ matrix.device }}.txt
-          echo "SukiSU Pin: ${{ env.SUKISU_PIN }}" | tee -a build-info-${{ matrix.device }}.txt
+          echo "KazeSU Pin: ${{ env.KAZE_PIN }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "KSU VersionCode Lock: ${{ env.KSU_MANAGER_VERSION_CODE }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "Release Version: ${{ github.event.inputs.release_version }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "Build Date: $(date -u)" | tee -a build-info-${{ matrix.device }}.txt
@@ -823,8 +793,6 @@ jobs:
     if: success()
     permissions:
       contents: write
-    env:
-      BUILD_SLUG: ${{ github.event.inputs.ksu_variant == 'ReSukiSU' && 'resukisu' || 'sukisu' }}
     steps:
       - name: Download build artifacts for pdx234
         uses: actions/download-artifact@v4
@@ -842,32 +810,18 @@ jobs:
           cp artifacts/pdx234/build-info-pdx234.txt release-assets/build-info-pdx234.txt
           cp artifacts/pdx234/AnyKernel3-pdx234-*.zip release-assets/
 
-          if [ "${{ github.event.inputs.ksu_variant }}" == "ReSukiSU" ]; then
-            MGR_REPO="ReSukiSU/ReSukiSU"
-            MGR_ARTIFACT="Manager-release"
+          # Official KazeSU manager matching KAZE_PIN / versionCode lock
+          MGR_REPO="KazeSU/KazeSU"
+          MGR_TAG="${{ env.KAZE_PIN }}"
+          MGR_APK="KazeSU_${MGR_TAG}_${{ env.KSU_MANAGER_VERSION_CODE }}-arm64-v8a-release.apk"
+          echo "Fetching $MGR_APK from $MGR_REPO@$MGR_TAG ..."
+          if gh release download "$MGR_TAG" -R "$MGR_REPO" -p "$MGR_APK" -D release-assets 2>/dev/null; then
+            echo "✓ Manager: $MGR_APK"
           else
-            MGR_REPO="SukiSU-Nova/SukiSU-Nova"
-            MGR_ARTIFACT="manager"
+            echo "WARNING: $MGR_APK not found on release $MGR_TAG — trying any arm64 apk"
+            gh release download "$MGR_TAG" -R "$MGR_REPO" -p "*arm64-v8a-release.apk" -D release-assets 2>/dev/null \
+              || echo "WARNING: manager APK download failed, skipping"
           fi
-          echo "Fetching '$MGR_ARTIFACT' from $MGR_REPO build-manager.yml artifacts (latest build, matches compiled kernel)..."
-
-          MGR_FOUND=""
-          RUN_IDS=$(gh api "repos/$MGR_REPO/actions/workflows/build-manager.yml/runs?status=success&per_page=10" -q '.workflow_runs[].id' 2>/dev/null || echo "")
-          for RUN_ID in $RUN_IDS; do
-            HAS_ART=$(gh api "repos/$MGR_REPO/actions/runs/$RUN_ID/artifacts" -q ".artifacts[] | select(.name==\"$MGR_ARTIFACT\") | .name" 2>/dev/null | head -1 || true)
-            [ -z "$HAS_ART" ] && continue
-            rm -rf manager-dl
-            if gh run download "$RUN_ID" -R "$MGR_REPO" -n "$MGR_ARTIFACT" -D manager-dl 2>/dev/null; then
-              APK_PATH=$(find manager-dl -name "*.apk" 2>/dev/null | head -1 || true)
-              if [ -n "$APK_PATH" ]; then
-                cp "$APK_PATH" "release-assets/$(basename "$APK_PATH")"
-                echo "Manager (run $RUN_ID): $(basename "$APK_PATH")"
-                MGR_FOUND=1
-                break
-              fi
-            fi
-          done
-          [ -z "$MGR_FOUND" ] && echo "WARNING: manager APK not found in recent $MGR_REPO build-manager runs, skipping"
 
           cd release-assets
           sha256sum * > SHA256SUMS.txt
@@ -887,65 +841,51 @@ jobs:
             fi
           fi
 
-          VARIANT="${{ github.event.inputs.ksu_variant }}"
-          if [ "$VARIANT" == "ReSukiSU" ]; then
-            VARIANT_FEATURE="ReSukiSU (pinned ${RESUKISU_PIN:0:7} - last build with KPM)"
-            MANAGER_REPO="https://github.com/ReSukiSU/ReSukiSU"
-          else
-            VARIANT_FEATURE="SukiSU (builtin)"
-            MANAGER_REPO="https://github.com/SukiSU-Nova/SukiSU-Nova"
-          fi
+          VARIANT_FEATURE="KazeSU ${{ env.KAZE_PIN }} (versionCode ${{ env.KSU_MANAGER_VERSION_CODE }})"
+          MANAGER_REPO="https://github.com/KazeSU/KazeSU"
 
-          RELEASE_NAME="pdx234 Kernel: ${VARIANT} & SUSFS ${SUSFS_VERSION}"
+          RELEASE_NAME="pdx234 Kernel: KazeSU & SUSFS ${SUSFS_VERSION}"
           echo "RELEASE_NAME<<EOF" >> $GITHUB_ENV
           echo "$RELEASE_NAME" >> $GITHUB_ENV
           echo "EOF" >> $GITHUB_ENV
 
           cat > release-notes.md << EOF
-          This release includes **${VARIANT}** for Sony Xperia devices on LineageOS 23.2 / crDroid 12.7
+          This release includes **KazeSU** for Sony Xperia 1 V on LineageOS 24 (stock sm8550 kernel pin).
 
           ## Supported Devices:
           - **pdx234** - Sony Xperia 1 V
 
           Features:
           -> ${VARIANT_FEATURE}
-          -> SUSFS ඞ ${SUSFS_VERSION}
-          -> Inline Hook
-          -> Baseband-guard Support
-          -> BBR Support
-          -> KPM ${{ github.event.inputs.enable_kpm == 'true' && 'Support' || 'not supported' }}
+          -> SUSFS ඞ ${SUSFS_VERSION} (simonpunk VFS + Kaze ABI restore)
+          -> Stock LOCALVERSION (-${{ env.KERNEL_LOCALVERSION }})
+          -> Full LTO ${{ github.event.inputs.enable_lto_full == 'true' && 'on' || 'off' }}
+          -> KPM off
           -> LZ4KD ${{ github.event.inputs.enable_zram == 'true' && 'supported' || 'not supported' }}
-          -> LZ4 1.10.0 ${{ github.event.inputs.enable_zram == 'true' && 'supported' || 'not supported' }}
 
           <details>
           <summary>▸ Notes:</summary>
 
-          - Device specific builds for Sony Xperia with SM8550
-          - Based on LineageOS 23.2 kernel source (Android 13 base)
-          - In the latest version of susfs, flashing AK3 with Kernel Flasher may brick your device, try [Horizon Kernel Flasher](https://github.com/libxzr/HorizonKernelFlasher)
-          - Flash the AnyKernel3 zip that matches your device model
+          - Based on LineageOS android_kernel_sony_sm8550 @ ${{ env.KERNEL_REF }}
+          - Prefer [Horizon Kernel Flasher](https://github.com/libxzr/HorizonKernelFlasher) over Kernel Flasher for AK3
+          - Install the bundled KazeSU manager APK (must match versionCode ${{ env.KSU_MANAGER_VERSION_CODE }})
 
           </details>
 
           ## Downloads:
           - **pdx234 (Xperia 1 V)**: AnyKernel3-pdx234-*.zip
 
-          Modules:
-          -> https://github.com/sidex15/ksu_module_susfs
-
           Manager:
-          -> ${MANAGER_REPO}
-
-          LZ4 1.10.0: Upgrade from [zzh20188/GKI_KernelSU_SUSFS](https://github.com/zzh20188/GKI_KernelSU_SUSFS)
+          -> ${MANAGER_REPO}/releases/tag/${{ env.KAZE_PIN }}
 
           <details>
           <summary>▸ Commit Information</summary>
 
           Build compiled with:
-          - **KernelSU Variant**: ${VARIANT}
+          - **KernelSU Variant**: KazeSU ${{ env.KAZE_PIN }}
           - **Devices**: Sony Xperia 1 V (pdx234)
           - **Base Kernel**: 5.15
-          - **Android Version**: 16 (LineageOS 23.2 - crDroid 12.7)
+          - **Android Version**: LineageOS 24 (kernel android13-5.15 base)
           - **Clang Version**: ${{ env.AOSP_CLANG_VERSION }}
           - **Release Version**: ${{ github.event.inputs.release_version }}
           - **Build Date**: $(date -u '+%Y-%m-%d %H:%M:%S UTC')
