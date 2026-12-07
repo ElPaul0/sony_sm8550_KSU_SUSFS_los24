@@ -26,7 +26,7 @@ on:
       release_version:
         description: 'Release Version'
         required: true
-        default: 'v1.0.1-kaze-susfs'
+        default: 'v1.0.2-kaze-susfs'
         type: string
 
 env:
@@ -367,6 +367,20 @@ jobs:
                 || { echo "✗ ERROR: KSU_SUSFS missing after Kconfig inject" | tee -a "$LOG"; exit 1; }
               echo "✓ SusFS Kconfig menu injected into Kaze" | tee -a "$LOG"
             fi
+
+            # Export SusFS SELinux symbols (fake_status / sid helpers) — Kaze keeps them static
+            SELINUX_FIXUP="../build-configs/patches/kaze_v1.0.1_susfs_selinux_export.patch"
+            sed 's/\r$//' "$SELINUX_FIXUP" > /tmp/kaze_susfs_selinux_export.lf.patch
+            echo "Applying Kaze SusFS SELinux export..." | tee -a "$LOG"
+            if ! git -C KernelSU apply /tmp/kaze_susfs_selinux_export.lf.patch 2>&1 | tee -a "$LOG"; then
+              echo "✗ ERROR: Kaze SusFS SELinux export patch failed" | tee -a "$LOG"
+              exit 1
+            fi
+            grep -q 'u32 susfs_priv_app_sid' KernelSU/kernel/selinux/selinux.c \
+              || { echo "✗ ERROR: susfs_priv_app_sid missing after SELinux export" | tee -a "$LOG"; exit 1; }
+            grep -qE '^bool ksu_selinux_hide_running' KernelSU/kernel/feature/selinux_hide.c \
+              || { echo "✗ ERROR: ksu_selinux_hide_running not exported" | tee -a "$LOG"; exit 1; }
+            echo "✓ Kaze SusFS SELinux symbols exported" | tee -a "$LOG"
           fi
 
           # Wire drivers/kernelsu like official setup.sh
@@ -654,6 +668,7 @@ jobs:
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-
             KCFLAGS="-Wframe-larger-than=15000"
         run: |
+          set -euo pipefail
           echo "--- Kernel Build ---" | tee -a ../error-log-${{ matrix.device }}.txt
           export PATH=$GITHUB_WORKSPACE/clang/bin:$PATH
           export PAHOLE=/usr/bin/pahole
