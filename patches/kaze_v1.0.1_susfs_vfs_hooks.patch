@@ -423,7 +423,7 @@ index 09384de..7e8adc3 100644
 +
  #endif
 diff --git a/kernel/runtime/ksud_integration.c b/kernel/runtime/ksud_integration.c
-index 90d1491..a49c400 100644
+index 90d1491..bec5020 100644
 --- a/kernel/runtime/ksud_integration.c
 +++ b/kernel/runtime/ksud_integration.c
 @@ -13,6 +13,7 @@
@@ -496,19 +496,27 @@ index 90d1491..a49c400 100644
  
  static unsigned int volumedown_pressed_count = 0;
  
-@@ -577,7 +597,11 @@ static long ksu_sys_read(const struct pt_regs *regs)
-     char __user **buf_ptr = (char __user **)&PT_REGS_PARM2(regs);
-     size_t *count_ptr = (size_t *)&PT_REGS_PARM3(regs);
+@@ -574,10 +594,16 @@ static long (*orig_sys_read)(const struct pt_regs *regs);
+ static long ksu_sys_read(const struct pt_regs *regs)
+ {
+     unsigned int fd = PT_REGS_SYSCALL_PARM1(regs);
+-    char __user **buf_ptr = (char __user **)&PT_REGS_PARM2(regs);
+-    size_t *count_ptr = (size_t *)&PT_REGS_PARM3(regs);
  
+-    ksu_handle_sys_read(fd, buf_ptr, count_ptr);
 +#ifdef CONFIG_KSU_SUSFS
 +    ksu_handle_sys_read(fd);
 +#else
-     ksu_handle_sys_read(fd, buf_ptr, count_ptr);
++    {
++	char __user **buf_ptr = (char __user **)&PT_REGS_PARM2(regs);
++	size_t *count_ptr = (size_t *)&PT_REGS_PARM3(regs);
++	ksu_handle_sys_read(fd, buf_ptr, count_ptr);
++    }
 +#endif
      return orig_sys_read(regs);
  }
  
-@@ -643,6 +667,12 @@ static void stop_init_rc_hook()
+@@ -643,6 +669,12 @@ static void stop_init_rc_hook()
  {
      ksu_syscall_table_unhook(__NR_read);
      ksu_syscall_table_unhook(__NR_fstat);
@@ -521,7 +529,7 @@ index 90d1491..a49c400 100644
      pr_info("unregister init_rc syscall hook\n");
  }
  
-@@ -653,9 +683,42 @@ void ksu_stop_input_hook_runtime(void)
+@@ -653,9 +685,42 @@ void ksu_stop_input_hook_runtime(void)
          return;
      }
      input_hook_stopped = true;
