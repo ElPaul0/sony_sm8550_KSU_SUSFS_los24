@@ -17,7 +17,7 @@ Default GitHub branch stays **`main`** until a Kaze build is validated on device
 ## Features (`kaze`)
 - **KazeSU** `v1.0.1` (GitHub clone — not the zako mirror)
 - **SUSFS (ඞ)** — `simonpunk/susfs4ksu` (`gki-android13-5.15`) + Sony namespace fixup
-- **Kaze SusFS ABI restore** — `patches/kaze_v1.0.1_susfs_restore.patch` (Kaze dropped `ksu_handle_sys_reboot`; manager/ksud UI alone is not enough)
+- **Kaze SusFS ABI restore** — `patches/kaze_v1.0.1_susfs_restore.patch` (reboot ioctl), `kaze_v1.0.1_susfs_selinux_export.patch`, `kaze_v1.0.1_susfs_vfs_hooks.patch` (classic VFS hooks simonpunk expects; Kaze is syscall-hook only)
 - **KSU versionCode locked** to official Kaze manager (`35056`)
 - **Stock LOCALVERSION** (`-gdb39b3851f98`)
 - **Clang Full LTO** (stock-like; CI uses large swap)

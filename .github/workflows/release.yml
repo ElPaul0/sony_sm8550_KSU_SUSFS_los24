@@ -26,7 +26,7 @@ on:
       release_version:
         description: 'Release Version'
         required: true
-        default: 'v1.0.2-kaze-susfs'
+        default: 'v1.0.3-kaze-susfs'
         type: string
 
 env:
@@ -381,6 +381,27 @@ jobs:
             grep -qE '^bool ksu_selinux_hide_running' KernelSU/kernel/feature/selinux_hide.c \
               || { echo "✗ ERROR: ksu_selinux_hide_running not exported" | tee -a "$LOG"; exit 1; }
             echo "✓ Kaze SusFS SELinux symbols exported" | tee -a "$LOG"
+
+            # Classic VFS SusFS ABI (faccessat/stat/execveat/sys_read/static_keys/preinit)
+            # Kaze uses syscall hooks; simonpunk 50_* patches call the Nova-style VFS APIs.
+            VFS_FIXUP="../build-configs/patches/kaze_v1.0.1_susfs_vfs_hooks.patch"
+            sed 's/\r$//' "$VFS_FIXUP" > /tmp/kaze_susfs_vfs_hooks.lf.patch
+            echo "Applying Kaze SusFS VFS hooks ABI..." | tee -a "$LOG"
+            if ! git -C KernelSU apply /tmp/kaze_susfs_vfs_hooks.lf.patch 2>&1 | tee -a "$LOG"; then
+              echo "✗ ERROR: Kaze SusFS VFS hooks patch failed" | tee -a "$LOG"
+              exit 1
+            fi
+            grep -q 'ksu_handle_vfs_fstat' KernelSU/kernel/runtime/ksud_integration.c \
+              || { echo "✗ ERROR: ksu_handle_vfs_fstat missing after VFS hooks" | tee -a "$LOG"; exit 1; }
+            grep -q 'ksu_setup_preinit_file' KernelSU/kernel/preinit/preinit.c \
+              || { echo "✗ ERROR: ksu_setup_preinit_file missing after VFS hooks" | tee -a "$LOG"; exit 1; }
+            grep -q 'DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled)' KernelSU/kernel/feature/sucompat.c \
+              || { echo "✗ ERROR: ksu_su_compat_enabled static_key missing" | tee -a "$LOG"; exit 1; }
+            grep -q 'DEFINE_STATIC_KEY_TRUE(ksu_is_init_rc_hook_enabled)' KernelSU/kernel/runtime/ksud_integration.c \
+              || { echo "✗ ERROR: ksu_is_init_rc_hook_enabled missing" | tee -a "$LOG"; exit 1; }
+            grep -q 'int ksu_handle_faccessat(' KernelSU/kernel/feature/sucompat.c \
+              || { echo "✗ ERROR: ksu_handle_faccessat VFS ABI missing" | tee -a "$LOG"; exit 1; }
+            echo "✓ Kaze SusFS VFS hooks ABI restored" | tee -a "$LOG"
           fi
 
           # Wire drivers/kernelsu like official setup.sh

@@ -1,0 +1,566 @@
+diff --git a/kernel/feature/sucompat.c b/kernel/feature/sucompat.c
+index 003f86b..5c88912 100644
+--- a/kernel/feature/sucompat.c
++++ b/kernel/feature/sucompat.c
+@@ -14,6 +14,10 @@
+ #include <linux/version.h>
+ #include <linux/sched/task_stack.h>
+ #include <linux/ptrace.h>
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/fs_struct.h>
++#include <linux/jump_label.h>
++#endif
+ 
+ #include "arch.h"
+ #include "policy/allowlist.h"
+@@ -31,18 +35,33 @@
+ #define SU_PATH "/system/bin/su"
+ #define SH_PATH "/system/bin/sh"
+ 
++#ifdef CONFIG_KSU_SUSFS
++DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled);
++#else
+ bool ksu_su_compat_enabled __read_mostly = true;
++#endif
+ 
+ static int su_compat_feature_get(u64 *value)
+ {
++#ifdef CONFIG_KSU_SUSFS
++    *value = static_key_enabled(&ksu_su_compat_enabled) ? 1 : 0;
++#else
+     *value = ksu_su_compat_enabled ? 1 : 0;
++#endif
+     return 0;
+ }
+ 
+ static int su_compat_feature_set(u64 value)
+ {
+     bool enable = value != 0;
++#ifdef CONFIG_KSU_SUSFS
++    if (enable)
++        static_branch_enable(&ksu_su_compat_enabled);
++    else
++        static_branch_disable(&ksu_su_compat_enabled);
++#else
+     ksu_su_compat_enabled = enable;
++#endif
+     pr_info("su_compat: set to %d\n", enable);
+     return 0;
+ }
+@@ -253,12 +272,105 @@ long ksu_handle_execve_sucompat(const char __user **filename_user, int orig_nr,
+                                              PT_REGS_PARM3(regs), false, orig_nr, regs);
+ }
+ 
+-long ksu_handle_execveat_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs)
++long ksu_handle_execveat_sucompat_regs(const char __user **filename_user, int orig_nr, struct pt_regs *regs)
+ {
+     return ksu_handle_execve_sucompat_common(filename_user, (const char __user *const __user *)PT_REGS_PARM3(regs),
+                                              PT_REGS_SYSCALL_PARM4(regs), true, orig_nr, regs);
+ }
+ 
++
++#ifdef CONFIG_KSU_SUSFS
++static const char sh_path[] = SH_PATH;
++static const char ksud_path_str[] = KSUD_PATH;
++
++int ksu_handle_faccessat(int *dfd, struct filename **filename, int *mode,
++			 int *__unused_flags)
++{
++	if (unlikely(IS_ERR(*filename) || (*filename)->name == NULL))
++		return 0;
++
++	if (likely(memcmp((*filename)->name, su_path, sizeof(su_path))))
++		return 0;
++
++	if (current_chrooted()) {
++		pr_err("ksu_handle_faccessat: su found but NOT allowed (chroot)\n");
++		return 0;
++	}
++
++	pr_info("ksu_handle_faccessat: su->sh!\n");
++	memcpy((void *)((*filename)->name), sh_path, sizeof(sh_path));
++	return 0;
++}
++
++int ksu_handle_stat(int *dfd, struct filename **filename, int *flags)
++{
++	if (unlikely(IS_ERR(*filename) || (*filename)->name == NULL))
++		return 0;
++
++	if (likely(memcmp((*filename)->name, su_path, sizeof(su_path))))
++		return 0;
++
++	if (current_chrooted()) {
++		pr_err("ksu_handle_stat: su found but NOT allowed (chroot)\n");
++		return 0;
++	}
++
++	pr_info("ksu_handle_stat: su->sh!\n");
++	memcpy((void *)((*filename)->name), sh_path, sizeof(sh_path));
++	return 0;
++}
++
++int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
++				 void *argv_user, void *envp_user, int *flags)
++{
++	struct filename *filename;
++	int ret;
++
++	if (unlikely(!filename_ptr))
++		return -EINVAL;
++
++	filename = *filename_ptr;
++	if (IS_ERR(filename) || !filename->name)
++		return -EINVAL;
++
++	if (likely(memcmp(filename->name, su_path, sizeof(su_path))))
++		return -EINVAL;
++
++	if (!ksu_is_allow_uid_for_current(current_uid().val))
++		return -EINVAL;
++
++	if (current_chrooted()) {
++		pr_err("ksu_handle_execveat_sucompat: su found but NOT allowed (chroot)\n");
++		return -EINVAL;
++	}
++
++	ret = escape_with_root_profile();
++	if (ret) {
++		pr_err("escape_with_root_profile() failed: %d\n", ret);
++		return -EINVAL;
++	}
++
++	pr_info("ksu_handle_execveat_sucompat: su->ksud!\n");
++	memcpy((void *)filename->name, ksud_path_str, sizeof(ksud_path_str));
++	return 0;
++}
++
++int ksu_handle_post_execveat_sucompat(int *fd, struct filename **filename_ptr,
++				      void *argv_user, void *envp_user,
++				      int *flags, int *retval)
++{
++	if (*retval >= 0)
++		(void)ksu_install_su_fd();
++	return 0;
++}
++
++int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,
++			void *envp, int *flags)
++{
++	return ksu_handle_execveat_sucompat(fd, filename_ptr, argv, envp, flags);
++}
++#endif /* CONFIG_KSU_SUSFS */
++
+ // sucompat: permitted process can execute 'su' to gain root access.
+ void __init ksu_sucompat_init()
+ {
+diff --git a/kernel/feature/sucompat.h b/kernel/feature/sucompat.h
+index 5e2cfe1..0de31a1 100644
+--- a/kernel/feature/sucompat.h
++++ b/kernel/feature/sucompat.h
+@@ -2,16 +2,37 @@
+ #define __KSU_H_SUCOMPAT
+ #include <asm/ptrace.h>
+ #include <linux/types.h>
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/jump_label.h>
++#include <linux/fs.h>
++#endif
+ 
++#ifdef CONFIG_KSU_SUSFS
++extern struct static_key_true ksu_su_compat_enabled;
++#else
+ extern bool ksu_su_compat_enabled;
++#endif
+ 
+ void ksu_sucompat_init(void);
+ void ksu_sucompat_exit(void);
+ 
+-// Handler functions exported for hook_manager
++// Handler functions exported for hook_manager (syscall path)
+ long ksu_handle_faccessat_sucompat(int orig_nr, struct pt_regs *regs);
+ long ksu_handle_stat_sucompat(int orig_nr, struct pt_regs *regs);
+ long ksu_handle_execve_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs);
+-long ksu_handle_execveat_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs);
++long ksu_handle_execveat_sucompat_regs(const char __user **filename_user, int orig_nr, struct pt_regs *regs);
++
++#ifdef CONFIG_KSU_SUSFS
++/* Classic VFS-inline SusFS ABI (simonpunk 50_* patches) */
++int ksu_handle_faccessat(int *dfd, struct filename **filename, int *mode, int *__unused_flags);
++int ksu_handle_stat(int *dfd, struct filename **filename, int *flags);
++int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
++				 void *argv_user, void *envp_user, int *flags);
++int ksu_handle_post_execveat_sucompat(int *fd, struct filename **filename_ptr,
++				      void *argv_user, void *envp_user,
++				      int *flags, int *retval);
++int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,
++			void *envp, int *flags);
++#endif
+ 
+ #endif
+diff --git a/kernel/hook/syscall_event_bridge.c b/kernel/hook/syscall_event_bridge.c
+index 50dd0bd..7cd797e 100644
+--- a/kernel/hook/syscall_event_bridge.c
++++ b/kernel/hook/syscall_event_bridge.c
+@@ -50,7 +50,11 @@ static int ksu_handle_init_mark_tracker(const char __user **filename_user)
+ 
+ long __nocfi ksu_hook_newfstatat(int orig_nr, const struct pt_regs *regs)
+ {
++    #ifdef CONFIG_KSU_SUSFS
++    if (!static_branch_likely(&ksu_su_compat_enabled))
++#else
+     if (!ksu_su_compat_enabled)
++#endif
+         return ksu_syscall_table[orig_nr](regs);
+ 
+     return ksu_handle_stat_sucompat(orig_nr, (struct pt_regs *)regs);
+@@ -58,7 +62,11 @@ long __nocfi ksu_hook_newfstatat(int orig_nr, const struct pt_regs *regs)
+ 
+ long __nocfi ksu_hook_faccessat(int orig_nr, const struct pt_regs *regs)
+ {
++    #ifdef CONFIG_KSU_SUSFS
++    if (!static_branch_likely(&ksu_su_compat_enabled))
++#else
+     if (!ksu_su_compat_enabled)
++#endif
+         return ksu_syscall_table[orig_nr](regs);
+ 
+     return ksu_handle_faccessat_sucompat(orig_nr, (struct pt_regs *)regs);
+@@ -108,8 +116,14 @@ static long __nocfi ksu_hook_execve_common(int orig_nr, const struct pt_regs *re
+         if (ret) {
+             pr_err("adb root failed: %ld\n", ret);
+         }
+-    } else if (ksu_su_compat_enabled) {
+-        ret = execveat ? ksu_handle_execveat_sucompat(filename_user, orig_nr, (struct pt_regs *)regs) :
++    } else if (
++#ifdef CONFIG_KSU_SUSFS
++		    static_branch_likely(&ksu_su_compat_enabled)
++#else
++		    ksu_su_compat_enabled
++#endif
++	) {
++        ret = execveat ? ksu_handle_execveat_sucompat_regs(filename_user, orig_nr, (struct pt_regs *)regs) :
+                          ksu_handle_execve_sucompat(filename_user, orig_nr, (struct pt_regs *)regs);
+         ksu_sulog_emit_pending(pending_root_execve, ret, GFP_KERNEL);
+         return ret;
+diff --git a/kernel/preinit/preinit.c b/kernel/preinit/preinit.c
+index 5bf94f1..0e4541a 100644
+--- a/kernel/preinit/preinit.c
++++ b/kernel/preinit/preinit.c
+@@ -14,6 +14,9 @@
+ #include "util.h"
+ #include "hook/syscall_hook.h"
+ #include "preinit/preinit.h"
++#ifdef CONFIG_KSU_SUSFS
++#include "runtime/ksud.h"
++#endif
+ 
+ #define INIT_PATH "/system/bin/init"
+ 
+@@ -96,6 +99,77 @@ static bool is_selinux_setup(const char __user *const __user *argv_user)
+     return !strcmp(buf, expected);
+ }
+ 
++
++#ifdef CONFIG_KSU_SUSFS
++static bool is_selinux_setup_vfs(struct user_arg_ptr *argv_user)
++{
++	static const char expected[] = "selinux_setup";
++	char buf[sizeof(expected) + 1] = {0};
++	const char __user *argv_user_ptr = get_user_arg_ptr(*argv_user, 1);
++
++	if (!argv_user_ptr || IS_ERR(argv_user_ptr))
++		return false;
++
++	if (strncpy_from_user(buf, argv_user_ptr, sizeof(buf) - 1) < 0)
++		return false;
++
++	return !strcmp(buf, expected);
++}
++
++int ksu_setup_preinit_file(struct filename **filename_ptr, struct user_arg_ptr *argv_user)
++{
++	char fd_path[32] = {0};
++	struct file *file;
++	struct path path;
++	int fd, len;
++
++	if (likely(!READ_ONCE(ksu_preinit_file)))
++		return -EINVAL;
++
++	if (strcmp((*filename_ptr)->name, INIT_PATH) || !is_selinux_setup_vfs(argv_user))
++		return -EINVAL;
++
++	file = xchg(&ksu_preinit_file, NULL);
++	if (!file)
++		return -EINVAL;
++
++	fd = get_unused_fd_flags(O_CLOEXEC);
++	if (fd < 0) {
++		pr_err("preinit: get fd failed: %d\n", fd);
++		fput(file);
++		return -EINVAL;
++	}
++	fd_install(fd, file);
++
++	len = snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", fd);
++	if (kern_path(fd_path, LOOKUP_FOLLOW, &path)) {
++		pr_err("preinit: %s not reachable, booting without preinit\n", fd_path);
++		ksu_close_fd(fd);
++		return -EINVAL;
++	}
++	path_put(&path);
++
++	memset((void *)(*filename_ptr)->name, 0, strlen((*filename_ptr)->name));
++	memcpy((void *)(*filename_ptr)->name, (void *)fd_path, strlen(fd_path));
++
++	pr_info("preinit: exec runner via %s\n", fd_path);
++	return fd;
++}
++
++int ksu_preinit_handle_post_execveat(int *fd, struct filename **filename_ptr,
++				     void *argv_user, void *envp_user,
++				     int *flags, int *retval, int *preinit_fd)
++{
++	if (*retval && *preinit_fd > 0) {
++		ksu_close_fd(*preinit_fd);
++		memset((void *)(*filename_ptr)->name, 0, strlen((*filename_ptr)->name));
++		memcpy((void *)(*filename_ptr)->name, INIT_PATH, strlen(INIT_PATH));
++		return -EINVAL;
++	}
++	return 0;
++}
++#endif /* CONFIG_KSU_SUSFS */
++
+ bool ksu_preinit_handle_execve(const char __user **filename_user, const char __user *const __user *argv_user,
+                                int orig_nr, struct pt_regs *regs, long *ret)
+ {
+diff --git a/kernel/preinit/preinit.h b/kernel/preinit/preinit.h
+index 34eb056..0d65fd3 100644
+--- a/kernel/preinit/preinit.h
++++ b/kernel/preinit/preinit.h
+@@ -3,6 +3,10 @@
+ 
+ #include <linux/types.h>
+ #include <asm/ptrace.h>
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/fs.h>
++#include "runtime/ksud.h"
++#endif
+ 
+ #ifndef KSU_NO_PREINIT
+ void ksu_preinit_init(void);
+@@ -18,6 +22,13 @@ void ksu_preinit_release(void);
+ 
+ // Whether the runner is built in and not disabled with preinit=0.
+ bool ksu_preinit_enabled_param(void);
++
++#ifdef CONFIG_KSU_SUSFS
++int ksu_setup_preinit_file(struct filename **filename_ptr, struct user_arg_ptr *argv_user);
++int ksu_preinit_handle_post_execveat(int *fd, struct filename **filename_ptr,
++				     void *argv_user, void *envp_user,
++				     int *flags, int *retval, int *preinit_fd);
++#endif
+ #else
+ static inline void ksu_preinit_init(void)
+ {
+diff --git a/kernel/runtime/ksud.h b/kernel/runtime/ksud.h
+index 09384de..7e8adc3 100644
+--- a/kernel/runtime/ksud.h
++++ b/kernel/runtime/ksud.h
+@@ -12,4 +12,53 @@ void ksu_execve_hook_ksud(const struct pt_regs *regs);
+ void ksu_execveat_hook_ksud(const struct pt_regs *regs);
+ void ksu_stop_input_hook_runtime(void);
+ 
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/err.h>
++#include <linux/fs.h>
++#include <linux/jump_label.h>
++#include <linux/uaccess.h>
++#ifdef CONFIG_COMPAT
++#include <linux/compat.h>
++#endif
++
++extern struct static_key_true ksu_is_init_rc_hook_enabled;
++extern struct static_key_true ksu_is_input_hook_enabled;
++
++void ksu_handle_sys_read(unsigned int fd);
++void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr);
++
++struct user_arg_ptr {
++#ifdef CONFIG_COMPAT
++	bool is_compat;
++#endif
++	union {
++		const char __user *const __user *native;
++#ifdef CONFIG_COMPAT
++		const compat_uptr_t __user *compat;
++#endif
++	} ptr;
++};
++
++static inline const char __user *get_user_arg_ptr(struct user_arg_ptr argv, int nr)
++{
++	const char __user *native;
++
++#ifdef CONFIG_COMPAT
++	if (unlikely(argv.is_compat)) {
++		compat_uptr_t compat;
++
++		if (get_user(compat, argv.ptr.compat + nr))
++			return ERR_PTR(-EFAULT);
++
++		return compat_ptr(compat);
++	}
++#endif
++
++	if (get_user(native, argv.ptr.native + nr))
++		return ERR_PTR(-EFAULT);
++
++	return native;
++}
++#endif /* CONFIG_KSU_SUSFS */
++
+ #endif
+diff --git a/kernel/runtime/ksud_integration.c b/kernel/runtime/ksud_integration.c
+index 90d1491..a49c400 100644
+--- a/kernel/runtime/ksud_integration.c
++++ b/kernel/runtime/ksud_integration.c
+@@ -13,6 +13,7 @@
+ #include <linux/input-event-codes.h>
+ #include <linux/kprobes.h>
+ #include <linux/printk.h>
++#include <linux/jump_label.h>
+ #include <linux/types.h>
+ #include <linux/uaccess.h>
+ #include <linux/namei.h>
+@@ -32,6 +33,11 @@
+ #include "hook/syscall_event_bridge.h"
+ #include "preinit/preinit.h"
+ 
++#ifdef CONFIG_KSU_SUSFS
++DEFINE_STATIC_KEY_TRUE(ksu_is_init_rc_hook_enabled);
++DEFINE_STATIC_KEY_TRUE(ksu_is_input_hook_enabled);
++#endif
++
+ // clang-format off
+ static const char KERNEL_SU_RC[] =
+     "\n"
+@@ -58,6 +64,7 @@ static void stop_execve_hook();
+ static struct work_struct stop_input_hook_work;
+ 
+ #define MAX_ARG_STRINGS 0x7FFFFFFF
++#ifndef CONFIG_KSU_SUSFS
+ struct user_arg_ptr {
+ #ifdef CONFIG_COMPAT
+     bool is_compat;
+@@ -90,6 +97,7 @@ static const char __user *get_user_arg_ptr(struct user_arg_ptr argv, int nr)
+ 
+     return native;
+ }
++#endif /* !CONFIG_KSU_SUSFS */
+ 
+ /*
+  * count() counts the number of strings in array ARGV.
+@@ -471,15 +479,27 @@ static void ksu_install_rc_hook(struct file *file)
+     file->f_op = &fops_proxy;
+ }
+ 
++#ifdef CONFIG_KSU_SUSFS
++/* simonpunk SusFS VFS ABI: SYSCALL_DEFINE3(read) calls this with fd only */
++void ksu_handle_sys_read(unsigned int fd)
++{
++	struct file *file = fget(fd);
++	if (!file)
++		return;
++	ksu_install_rc_hook(file);
++	fput(file);
++}
++#else
+ static void ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_ptr)
+ {
+-    struct file *file = fget(fd);
+-    if (!file) {
+-        return;
+-    }
+-    ksu_install_rc_hook(file);
+-    fput(file);
++	struct file *file = fget(fd);
++	if (!file) {
++		return;
++	}
++	ksu_install_rc_hook(file);
++	fput(file);
+ }
++#endif
+ 
+ static unsigned int volumedown_pressed_count = 0;
+ 
+@@ -577,7 +597,11 @@ static long ksu_sys_read(const struct pt_regs *regs)
+     char __user **buf_ptr = (char __user **)&PT_REGS_PARM2(regs);
+     size_t *count_ptr = (size_t *)&PT_REGS_PARM3(regs);
+ 
++#ifdef CONFIG_KSU_SUSFS
++    ksu_handle_sys_read(fd);
++#else
+     ksu_handle_sys_read(fd, buf_ptr, count_ptr);
++#endif
+     return orig_sys_read(regs);
+ }
+ 
+@@ -643,6 +667,12 @@ static void stop_init_rc_hook()
+ {
+     ksu_syscall_table_unhook(__NR_read);
+     ksu_syscall_table_unhook(__NR_fstat);
++#ifdef CONFIG_KSU_SUSFS
++    if (static_key_enabled(&ksu_is_init_rc_hook_enabled)) {
++	static_branch_disable(&ksu_is_init_rc_hook_enabled);
++	pr_info("ksu_init_rc_hook is disabled\n");
++    }
++#endif
+     pr_info("unregister init_rc syscall hook\n");
+ }
+ 
+@@ -653,9 +683,42 @@ void ksu_stop_input_hook_runtime(void)
+         return;
+     }
+     input_hook_stopped = true;
++#ifdef CONFIG_KSU_SUSFS
++    if (static_key_enabled(&ksu_is_input_hook_enabled)) {
++	static_branch_disable(&ksu_is_input_hook_enabled);
++	pr_info("ksu_input_hook is disabled\n");
++    }
++#endif
+     schedule_work(&stop_input_hook_work);
+ }
+ 
++
++#ifdef CONFIG_KSU_SUSFS
++void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr)
++{
++	loff_t orig_size = *kstat_size_ptr;
++	size_t extra = 0;
++	bool is_rc = false;
++	struct file *file = fget(fd);
++
++	if (file) {
++		if (is_init_rc(file)) {
++			pr_info("stat init.rc");
++			is_rc = true;
++			load_module_rc_once();
++		}
++		fput(file);
++	}
++
++	if (is_rc) {
++		extra = ksu_rc_len + module_rc_len;
++		*kstat_size_ptr = orig_size + extra;
++		pr_info("adding rc len: %lld -> %lld (static=%zu module=%zu)",
++			orig_size, *kstat_size_ptr, ksu_rc_len, module_rc_len);
++	}
++}
++#endif /* CONFIG_KSU_SUSFS */
++
+ // ksud: module support
+ void __init ksu_ksud_init()
+ {
