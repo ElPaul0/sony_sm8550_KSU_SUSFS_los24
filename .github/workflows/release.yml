@@ -26,7 +26,7 @@ on:
       release_version:
         description: 'Release Version'
         required: true
-        default: 'v1.0.0-kaze-susfs'
+        default: 'v1.0.1-kaze-susfs'
         type: string
 
 env:
@@ -341,6 +341,32 @@ jobs:
             grep -q 'ksu_handle_sys_reboot' KernelSU/kernel/supercall/dispatch.c \
               || { echo "✗ ERROR: ksu_handle_sys_reboot missing after restore" | tee -a "$LOG"; exit 1; }
             echo "✓ Kaze SusFS ABI restored" | tee -a "$LOG"
+
+            # Kaze Kconfig has no CONFIG_KSU_SUSFS* — inject simonpunk SusFS menu
+            # (full 10_enable_susfs_for_ksu.patch also rewrites Kbuild hooks; too destructive).
+            KCFG="KernelSU/kernel/Kconfig"
+            FRAG="../build-configs/patches/kaze_susfs_kconfig.fragment"
+            if grep -q 'config KSU_SUSFS' "$KCFG"; then
+              echo "ℹ KSU_SUSFS already in Kaze Kconfig" | tee -a "$LOG"
+            else
+              sed 's/\r$//' "$FRAG" > /tmp/kaze_susfs_kconfig.fragment
+              # Insert SusFS submenu just before the outer KernelSU endmenu
+              awk '
+                BEGIN { inserted=0 }
+                /^endmenu$/ && inserted==0 {
+                  while ((getline line < "/tmp/kaze_susfs_kconfig.fragment") > 0) print line
+                  close("/tmp/kaze_susfs_kconfig.fragment")
+                  inserted=1
+                }
+                { print }
+                END { if (inserted==0) exit 2 }
+              ' "$KCFG" > /tmp/Kconfig.kaze.susfs \
+                || { echo "✗ ERROR: failed to inject SusFS Kconfig menu" | tee -a "$LOG"; exit 1; }
+              mv /tmp/Kconfig.kaze.susfs "$KCFG"
+              grep -q 'config KSU_SUSFS' "$KCFG" \
+                || { echo "✗ ERROR: KSU_SUSFS missing after Kconfig inject" | tee -a "$LOG"; exit 1; }
+              echo "✓ SusFS Kconfig menu injected into Kaze" | tee -a "$LOG"
+            fi
           fi
 
           # Wire drivers/kernelsu like official setup.sh
@@ -567,13 +593,16 @@ jobs:
           FEATURES="${{ env.KERNEL_LOCALVERSION }}"
 
           sed -i 's/CONFIG_LOCALVERSION_AUTO=y/CONFIG_LOCALVERSION_AUTO=n/' "$DEFCONFIG"
+          echo 'CONFIG_LOCALVERSION_AUTO=n' >> "$DEFCONFIG"
           sed -i "s|CONFIG_LOCALVERSION=\".*\"|CONFIG_LOCALVERSION=\"-${FEATURES}\"|" "$DEFCONFIG"
-          # Suppress -dirty and + suffixes from setlocalversion
-          sed -i "s/printf '%s' -dirty/printf '%s' ''/" scripts/setlocalversion
-          sed -i "s/printf '%s' +/printf '%s' ''/" scripts/setlocalversion
-          # Also nuke any leftover + append patterns
-          sed -i 's/echo +/echo /g' scripts/setlocalversion || true
-          echo "✓ Kernel version: -${FEATURES}" | tee -a ../error-log-${{ matrix.device }}.txt
+          # Stock vermagic only from CONFIG_LOCALVERSION — stub SCM suffixes (-dirty / +)
+          cat > scripts/setlocalversion << 'EOF'
+#!/bin/sh
+# Intentionally empty: LOCALVERSION comes solely from CONFIG_LOCALVERSION
+exit 0
+EOF
+          chmod +x scripts/setlocalversion
+          echo "✓ Kernel version: -${FEATURES} (setlocalversion stubbed)" | tee -a ../error-log-${{ matrix.device }}.txt
           echo "" >> ../error-log-${{ matrix.device }}.txt
 
       - name: Configure git for clean build
@@ -649,24 +678,50 @@ jobs:
 
           # Force-disable KPM always (bootloop culprit on tip)
           scripts/config --file out/.config --disable KPM || true
+          scripts/config --file out/.config --disable KSU_KPROBES_HIDE || true
+          scripts/config --file out/.config --disable LOCALVERSION_AUTO || true
+
+          enable_susfs_opts() {
+            scripts/config --file out/.config --enable KSU_SUSFS
+            scripts/config --file out/.config --enable KSU_SUSFS_SUS_PATH
+            scripts/config --file out/.config --enable KSU_SUSFS_SUS_MOUNT
+            scripts/config --file out/.config --enable KSU_SUSFS_SUS_KSTAT
+            scripts/config --file out/.config --enable KSU_SUSFS_SUS_MAP
+            scripts/config --file out/.config --enable KSU_SUSFS_SPOOF_UNAME
+            scripts/config --file out/.config --enable KSU_SUSFS_ENABLE_LOG
+            scripts/config --file out/.config --enable KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+            scripts/config --file out/.config --enable KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+            scripts/config --file out/.config --enable KSU_SUSFS_OPEN_REDIRECT
+            scripts/config --file out/.config --enable KSU_SUSFS_PRIORITY_UID_FILTER
+          }
+
           if [ "${{ github.event.inputs.enable_susfs }}" = "true" ]; then
-            scripts/config --file out/.config --enable KSU_SUSFS || true
+            enable_susfs_opts
           else
             scripts/config --file out/.config --disable KSU_SUSFS || true
           fi
-          # Keep experimental Kaze options off
-          scripts/config --file out/.config --disable KSU_KPROBES_HIDE || true
 
           make ${{ env.MAKE_ARGS }} olddefconfig 2>&1 | tee -a build.log
-          # Re-assert after olddefconfig
+          # Re-assert after olddefconfig (unknown symbols get dropped otherwise)
           scripts/config --file out/.config --disable KPM || true
+          scripts/config --file out/.config --disable LOCALVERSION_AUTO || true
           if [ "${{ github.event.inputs.enable_susfs }}" = "true" ]; then
-            scripts/config --file out/.config --enable KSU_SUSFS || true
+            enable_susfs_opts
           else
             scripts/config --file out/.config --disable KSU_SUSFS || true
           fi
           make ${{ env.MAKE_ARGS }} olddefconfig 2>&1 | tee -a build.log
-          grep -E 'CONFIG_LTO|CONFIG_KPM|CONFIG_KSU|CONFIG_LOCALVERSION|CONFIG_DEFAULT_TCP' out/.config | tee -a ../error-log-${{ matrix.device }}.txt || true
+
+          grep -E 'CONFIG_LTO|CONFIG_KPM|CONFIG_KSU|CONFIG_LOCALVERSION|CONFIG_DEFAULT_TCP|SUSFS' out/.config \
+            | tee -a ../error-log-${{ matrix.device }}.txt || true
+
+          if [ "${{ github.event.inputs.enable_susfs }}" = "true" ]; then
+            if ! grep -q '^CONFIG_KSU_SUSFS=y$' out/.config; then
+              echo "✗ ERROR: CONFIG_KSU_SUSFS=y missing after olddefconfig" | tee -a ../error-log-${{ matrix.device }}.txt
+              exit 1
+            fi
+            echo "✓ CONFIG_KSU_SUSFS=y asserted" | tee -a ../error-log-${{ matrix.device }}.txt
+          fi
 
           make ${{ env.MAKE_ARGS }} prepare 2>&1 | tee -a build.log
 
