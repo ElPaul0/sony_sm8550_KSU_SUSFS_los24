@@ -596,11 +596,8 @@ jobs:
           echo 'CONFIG_LOCALVERSION_AUTO=n' >> "$DEFCONFIG"
           sed -i "s|CONFIG_LOCALVERSION=\".*\"|CONFIG_LOCALVERSION=\"-${FEATURES}\"|" "$DEFCONFIG"
           # Stock vermagic only from CONFIG_LOCALVERSION — stub SCM suffixes (-dirty / +)
-          cat > scripts/setlocalversion << 'EOF'
-#!/bin/sh
-# Intentionally empty: LOCALVERSION comes solely from CONFIG_LOCALVERSION
-exit 0
-EOF
+          # Keep this indented: a column-0 heredoc body breaks workflow YAML parsing.
+          printf '%s\n' '#!/bin/sh' '# stub: LOCALVERSION from CONFIG_LOCALVERSION only' 'exit 0' > scripts/setlocalversion
           chmod +x scripts/setlocalversion
           echo "✓ Kernel version: -${FEATURES} (setlocalversion stubbed)" | tee -a ../error-log-${{ matrix.device }}.txt
           echo "" >> ../error-log-${{ matrix.device }}.txt
