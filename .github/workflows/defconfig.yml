@@ -23,13 +23,13 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-      
+
       - run: |
           npm install playwright
           npx playwright install --with-deps
 
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y wget gzip file
+        run: sudo apt-get update && sudo apt-get install -y curl gzip file
 
       - name: Fetch boot.img links
         run: |
@@ -37,31 +37,32 @@ jobs:
           const { chromium } = require('playwright');
           const fs = require('fs');
           const devices = process.env.DEVICES.split(' ');
-          
+
           async function getLatestBootLink(device) {
             const url = `https://download.lineageos.org/devices/${device}/builds`;
             const browser = await chromium.launch();
             const page = await browser.newPage();
-            
+
             await page.goto(url, { waitUntil: 'networkidle' });
             await page.waitForSelector('a[href$="boot.img"]', { timeout: 30000 });
-            
+
             const { fullLink, buildInfo } = await page.evaluate(() => {
               const element = document.querySelector('a[href$="boot.img"]');
               const href = element?.getAttribute('href') || '';
-              
-              // Extract build date from filename (format: lineage-22.2-20241201-nightly-device-boot.img)
-              const dateMatch = href.match(/lineage-[\d.]+-(\d{8})-/);
-              const buildDate = dateMatch ? dateMatch[1] : 'unknown';
-              
-              // Try to find version info from parent elements
+
+              // New LOS layout: /full/<device>/YYYYMMDD/boot.img
+              // Legacy layout: lineage-X.Y-YYYYMMDD-nightly-<device>-boot.img
+              const pathDate = href.match(/\/(\d{8})\//);
+              const nameDate = href.match(/lineage-[\d.]+-(\d{8})-/);
+              const buildDate = (pathDate && pathDate[1]) || (nameDate && nameDate[1]) || 'unknown';
+
               const parentRow = element?.closest('tr') || element?.closest('div');
               const versionText = parentRow?.textContent || '';
-              
-              const link = href.startsWith('/') 
-                ? 'https://mirrorbits.lineageos.org' + href 
+
+              const link = href.startsWith('/')
+                ? 'https://mirrorbits.lineageos.org' + href
                 : href;
-              
+
               return {
                 fullLink: link,
                 buildInfo: {
@@ -71,29 +72,28 @@ jobs:
                 }
               };
             });
-            
-            // Log build information
+
             console.log(`\n=== ${device} Build Info ===`);
             console.log(`Filename: ${buildInfo.filename}`);
             console.log(`Build Date: ${buildInfo.buildDate}`);
             console.log(`Full URL: ${fullLink}`);
             console.log(`===========================\n`);
-            
+
             await browser.close();
             return fullLink;
           }
-          
+
           (async () => {
             const envFilePath = process.env.GITHUB_ENV;
-            
+
             for (const device of devices) {
               const link = await getLatestBootLink(device);
-              
+
               if (!link) {
                 console.error(`FATAL: Could not find boot.img link for ${device}`);
                 process.exit(1);
               }
-              
+
               fs.appendFileSync(envFilePath, `${device}_LATEST_BOOT=${link}\n`);
               console.log(`✓ Successfully set ${device}_LATEST_BOOT`);
             }
@@ -105,44 +105,79 @@ jobs:
 
       - name: Download, extract and process
         run: |
+          set -euo pipefail
           # Use vendored extraction script (raw.githubusercontent.com/torvalds/linux
           # is heavily rate-limited and intermittently returns HTTP 429)
           cp .github/scripts/extract-ikconfig .
           chmod +x extract-ikconfig
-          
-          # Prepare output directory
+
+          download_boot() {
+            local url="$1"
+            local out="$2"
+            local ua='Mozilla/5.0 (compatible; LineageOS-defconfig-bot/1.0)'
+            local mirrors=()
+            local m
+
+            echo "Resolving mirrors for: $url"
+            # Collect redirect + Link: rel=duplicate mirrors from mirrorbits
+            mapfile -t mirrors < <(
+              curl -sI -A "$ua" -L --max-redirs 0 "$url" 2>/dev/null \
+                | tr -d '\r' \
+                | awk 'BEGIN{IGNORECASE=1}
+                       /^location:/{print $2}
+                       /^link:/{
+                         while (match($0, /<([^>]+)>;[[:space:]]*rel=duplicate/, a)) {
+                           print a[1]
+                           $0 = substr($0, RSTART+RLENGTH)
+                         }
+                       }'
+            )
+            mirrors=("$url" "${mirrors[@]}")
+
+            for m in "${mirrors[@]}"; do
+              [ -n "$m" ] || continue
+              echo "Trying: $m"
+              if curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
+                   --connect-timeout 20 --max-time 600 \
+                   -A "$ua" -o "$out" "$m"; then
+                if [ -s "$out" ] && [ "$(stat -c%s "$out")" -gt 1000000 ]; then
+                  echo "✓ Downloaded $(stat -c%s "$out") bytes from $m"
+                  return 0
+                fi
+                echo "⚠ Download too small, trying next mirror"
+              fi
+              rm -f "$out"
+            done
+            return 1
+          }
+
           mkdir -p arch/arm64/configs/
           rm -f arch/arm64/configs/pdx{234,237}_defconfig
-          
-          # Process each device
+
           for DEVICE in $DEVICES; do
             echo "Processing $DEVICE..."
-            
-            # Get URL from environment
+
             URL_VAR="${DEVICE}_LATEST_BOOT"
             BOOT_URL=${!URL_VAR}
-            
-            # Download boot image
-            wget -q -O "${DEVICE}_boot.img" "$BOOT_URL" || {
-              echo "Failed to download boot.img for $DEVICE"
+
+            if ! download_boot "$BOOT_URL" "${DEVICE}_boot.img"; then
+              echo "Failed to download boot.img for $DEVICE after mirror retries"
               exit 1
-            }
-            
-            # Extract kernel
-            dd if="${DEVICE}_boot.img" of="${DEVICE}_kernel" bs=4096 skip=1 2>/dev/null
-            
-            # Extract defconfig
+            fi
+
+            # Extract kernel payload (Android boot image page size 4096)
+            dd if="${DEVICE}_boot.img" of="${DEVICE}_kernel" bs=4096 skip=1 status=none
+
             ./extract-ikconfig "${DEVICE}_kernel" > "arch/arm64/configs/${DEVICE}_defconfig" 2>/dev/null || \
               touch "arch/arm64/configs/${DEVICE}_defconfig"
-            
-            # Verify
+
             if [ -s "arch/arm64/configs/${DEVICE}_defconfig" ]; then
-              echo "✓ $DEVICE defconfig extracted successfully"
+              echo "✓ $DEVICE defconfig extracted successfully ($(wc -l < arch/arm64/configs/${DEVICE}_defconfig) lines)"
             else
               echo "⚠ $DEVICE defconfig is empty (extraction may have failed)"
+              exit 1
             fi
-            
-            # Cleanup
+
             rm -f "${DEVICE}_boot.img" "${DEVICE}_kernel"
           done
 
@@ -156,13 +191,12 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          
-          # Overwrite root defconfigs with extracted ones
+
           cp arch/arm64/configs/pdx234_defconfig ./pdx234_defconfig
           cp arch/arm64/configs/pdx237_defconfig ./pdx237_defconfig
-          
+
           git add pdx234_defconfig pdx237_defconfig
-          
+
           if ! git diff --cached --quiet; then
             git commit -m "chore(defconfigs): Update latest defconfigs for pdx234 pdx237"
             git push origin HEAD:main
