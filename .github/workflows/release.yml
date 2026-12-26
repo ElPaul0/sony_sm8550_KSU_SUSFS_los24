@@ -26,7 +26,7 @@ on:
       release_version:
         description: 'Release Version'
         required: true
-        default: 'v1.0.4-kaze-susfs'
+        default: 'v1.0.5-kaze-susfs'
         type: string
 
 env:
@@ -43,9 +43,9 @@ env:
   KERNEL_REF: db39b3851f981d5ef933437758e662cfa272a007
   ANDROID_VERSION: android13
   KERNEL_VERSION: 5.15
-  # KazeSU release tag (manager APK versionCode 35056)
-  KAZE_PIN: v1.0.1
-  KSU_MANAGER_VERSION_CODE: '35056'
+  # KazeSU release tag (manager APK versionCode 35418)
+  KAZE_PIN: v1.0.2
+  KSU_MANAGER_VERSION_CODE: '35418'
   BUILD_SLUG: kaze
 
 jobs:
@@ -328,18 +328,20 @@ jobs:
           test -f KernelSU/kernel/Kbuild || { echo "✗ ERROR: KernelSU/kernel/Kbuild missing after checkout" | tee -a "$LOG"; exit 1; }
           test -f KernelSU/kernel/Kconfig || { echo "✗ ERROR: KernelSU/kernel/Kconfig missing after checkout" | tee -a "$LOG"; exit 1; }
 
-          # Kaze dropped SusFS reboot ABI from dispatch; restore Nova-compatible handlers
-          # so simonpunk VFS patches can call ksu_handle_sys_reboot().
+          # KazeSU v1.0.2 already has ksu_handle_sys_reboot for the install magic.
+          # Extend it so simonpunk reboot calls with SUSFS_MAGIC reach the SusFS commands.
           if [ "${{ github.event.inputs.enable_susfs }}" = "true" ]; then
-            FIXUP="../build-configs/patches/kaze_v1.0.1_susfs_restore.patch"
+            FIXUP="../build-configs/patches/kaze_v1.0.2_susfs_restore.patch"
             sed 's/\r$//' "$FIXUP" > /tmp/kaze_susfs_restore.lf.patch
             echo "Applying Kaze SusFS ABI restore..." | tee -a "$LOG"
             if ! git -C KernelSU apply /tmp/kaze_susfs_restore.lf.patch 2>&1 | tee -a "$LOG"; then
               echo "✗ ERROR: Kaze SusFS restore patch failed" | tee -a "$LOG"
               exit 1
             fi
-            grep -q 'ksu_handle_sys_reboot' KernelSU/kernel/supercall/dispatch.c \
-              || { echo "✗ ERROR: ksu_handle_sys_reboot missing after restore" | tee -a "$LOG"; exit 1; }
+            grep -q 'SUSFS_MAGIC' KernelSU/kernel/supercall/supercall.c \
+              || { echo "✗ ERROR: SUSFS reboot ABI missing after restore" | tee -a "$LOG"; exit 1; }
+            grep -q 'susfs_init' KernelSU/kernel/core/init.c \
+              || { echo "✗ ERROR: susfs_init missing after restore" | tee -a "$LOG"; exit 1; }
             echo "✓ Kaze SusFS ABI restored" | tee -a "$LOG"
 
             # Kaze Kconfig has no CONFIG_KSU_SUSFS* — inject simonpunk SusFS menu
@@ -384,7 +386,7 @@ jobs:
 
             # Classic VFS SusFS ABI (faccessat/stat/execveat/sys_read/static_keys/preinit)
             # Kaze uses syscall hooks; simonpunk 50_* patches call the Nova-style VFS APIs.
-            VFS_FIXUP="../build-configs/patches/kaze_v1.0.1_susfs_vfs_hooks.patch"
+            VFS_FIXUP="../build-configs/patches/kaze_v1.0.2_susfs_vfs_hooks.patch"
             sed 's/\r$//' "$VFS_FIXUP" > /tmp/kaze_susfs_vfs_hooks.lf.patch
             echo "Applying Kaze SusFS VFS hooks ABI..." | tee -a "$LOG"
             if ! git -C KernelSU apply /tmp/kaze_susfs_vfs_hooks.lf.patch 2>&1 | tee -a "$LOG"; then
@@ -399,7 +401,7 @@ jobs:
               || { echo "✗ ERROR: ksu_su_compat_enabled static_key missing" | tee -a "$LOG"; exit 1; }
             grep -q 'DEFINE_STATIC_KEY_TRUE(ksu_is_init_rc_hook_enabled)' KernelSU/kernel/runtime/ksud_integration.c \
               || { echo "✗ ERROR: ksu_is_init_rc_hook_enabled missing" | tee -a "$LOG"; exit 1; }
-            grep -q 'int ksu_handle_faccessat(' KernelSU/kernel/feature/sucompat.c \
+            grep -q 'int ksu_handle_faccessat(int \*dfd, struct filename' KernelSU/kernel/feature/sucompat.c \
               || { echo "✗ ERROR: ksu_handle_faccessat VFS ABI missing" | tee -a "$LOG"; exit 1; }
             echo "✓ Kaze SusFS VFS hooks ABI restored" | tee -a "$LOG"
           fi
@@ -425,7 +427,7 @@ jobs:
           sed -i -E "s/^KSU_VERSION\s*:=.*/KSU_VERSION := ${LOCK_VER}/" "$KSU_KB"
           sed -i -E "s/^VERSION_BASE\s*:=.*/VERSION_BASE := ${LOCK_VER}/" "$KSU_KB" || true
           sed -i -E 's/^VERSION_OFFSET\s*:=.*/VERSION_OFFSET := 0/' "$KSU_KB" || true
-          sed -i -E 's/^VERSION_TAG\s*:=.*/VERSION_TAG := 1.0.1/' "$KSU_KB" || true
+          sed -i -E 's/^VERSION_TAG\s*:=.*/VERSION_TAG := 1.0.2/' "$KSU_KB" || true
           grep -nE '^(KSU_VERSION|VERSION_BASE|VERSION_OFFSET|VERSION_TAG)\s*:=' "$KSU_KB" | tee -a "$LOG"
           if grep -qE "^KSU_VERSION\s*:=\s*${LOCK_VER}\s*$" "$KSU_KB"; then
             echo "✓ KazeSU version locked to ${LOCK_VER}" | tee -a "$LOG"

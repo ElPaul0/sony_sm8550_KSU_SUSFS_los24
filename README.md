@@ -5,7 +5,7 @@
 | Branch | Root | Status |
 | --- | --- | --- |
 | **`main`** | **SukiSU Nova** (pin `4bec532`) + SUSFS | Known-good — release **`v2.0.3-ksu-susfs`** |
-| **`kaze`** | **KazeSU** `v1.0.1` + SUSFS | Active experiment (this branch) |
+| **`kaze`** | **KazeSU** `v1.0.2` + SUSFS | Active experiment (this branch) |
 
 Default GitHub branch stays **`main`** until a Kaze build is validated on device.
 
@@ -15,10 +15,10 @@ Default GitHub branch stays **`main`** until a Kaze build is validated on device
 - **Recovery**: [TWRP](https://xdaforums.com/t/recovery-unofficial-updated-teamwin-recovery-project-3-7-1-for-xperia-1v-03-20-2024.4662645/) **or** Lineage recovery / **fastbootd**
 
 ## Features (`kaze`)
-- **KazeSU** `v1.0.1` (GitHub clone — not the zako mirror)
+- **KazeSU** `v1.0.2` (GitHub clone — not the zako mirror)
 - **SUSFS (ඞ)** — `simonpunk/susfs4ksu` (`gki-android13-5.15`) + Sony namespace fixup
-- **Kaze SusFS ABI restore** — `patches/kaze_v1.0.1_susfs_restore.patch` (reboot ioctl), `kaze_v1.0.1_susfs_selinux_export.patch`, `kaze_v1.0.1_susfs_vfs_hooks.patch` (classic VFS hooks simonpunk expects; Kaze is syscall-hook only)
-- **KSU versionCode locked** to official Kaze manager (`35056`)
+- **Kaze SusFS ABI restore** — `patches/kaze_v1.0.2_susfs_restore.patch` (reboot ioctl), `kaze_v1.0.1_susfs_selinux_export.patch`, `kaze_v1.0.2_susfs_vfs_hooks.patch` (classic VFS hooks simonpunk expects; Kaze is syscall-hook only)
+- **KSU versionCode locked** to official Kaze manager (`35418`)
 - **Stock LOCALVERSION** (`-gdb39b3851f98`)
 - **Clang Full LTO** (stock-like; CI uses large swap)
 - **KPM** — forced off
@@ -36,7 +36,7 @@ Default GitHub branch stays **`main`** until a Kaze build is validated on device
 4. Flash the **AnyKernel3** zip via TWRP / Lineage recovery / **fastbootd**
 5. Install the matching manager APK:
    - **`main`**: [SukiSU Nova](https://github.com/SukiSU-Nova/SukiSU-Nova) — versionCode **35000**
-   - **`kaze`**: [KazeSU](https://github.com/KazeSU/KazeSU/releases/tag/v1.0.1) — versionCode **35056**
+   - **`kaze`**: [KazeSU](https://github.com/KazeSU/KazeSU/releases/tag/v1.0.2) — versionCode **35418**
 6. Reboot → SusFS userspace is built into Kaze manager/ksud; Nova line still uses [ksu_module_susfs](https://github.com/sidex15/ksu_module_susfs) when needed
 
 ⚠️ Prefer recovery / fastbootd for the first flash. [Horizon Kernel Flasher](https://github.com/libxzr/HorizonKernelFlasher) only when you already have working root.
@@ -46,7 +46,7 @@ Default GitHub branch stays **`main`** until a Kaze build is validated on device
 2. Choose branch:
    - **`main`** → SukiSU Nova workflow inputs
    - **`kaze`** → KazeSU (no variant picker; SusFS / LTO / ZRAM / BBG toggles)
-3. Recommended `kaze` inputs: SusFS **on**, LTO Full **on**, ZRAM/BBG **off**, version e.g. `v1.0.0-kaze-susfs`
+3. Recommended `kaze` inputs: SusFS **on**, LTO Full **on**, ZRAM/BBG **off**, version e.g. `v1.0.5-kaze-susfs`
 4. Artifacts: `AnyKernel3-pdx234-kaze.zip`, `Image-pdx234`, `build-info-pdx234.txt`
 
 ```powershell
@@ -55,7 +55,7 @@ gh workflow run release.yml --ref kaze `
   -f enable_zram=false `
   -f enable_bbg=false `
   -f enable_lto_full=true `
-  -f release_version=v1.0.0-kaze-susfs
+  -f release_version=v1.0.5-kaze-susfs
 ```
 
 ## Credits, Acknowledgments & Thanks
