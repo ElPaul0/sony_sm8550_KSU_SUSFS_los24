@@ -17,7 +17,7 @@
 - **SUSFS (ඞ)** — `simonpunk/susfs4ksu` (`gki-android13-5.15`) + Sony namespace fixup
 - **Kaze SusFS ABI restore** — `patches/kaze_v1.0.2_susfs_restore.patch` (reboot ioctl), `kaze_v1.0.1_susfs_selinux_export.patch`, `kaze_v1.0.2_susfs_vfs_hooks.patch` (classic VFS hooks simonpunk expects; Kaze is syscall-hook only)
 - **KSU versionCode locked** to official Kaze manager (`35418`)
-- **Stock LOCALVERSION** (`-gdb39b3851f98`)
+- **Stock LOCALVERSION** (`-gf9afcff656de`)
 - **Clang Full LTO** (stock-like; CI uses large swap)
 - **KPM** — forced off
 - Optional: **[Baseband-guard](https://github.com/vc-teahouse/Baseband-guard)**, **LZ4KD / ZRAM**
@@ -28,7 +28,7 @@
 - Working release: **`v2.0.3-ksu-susfs`** on **XQ-DQ54 (`pdx234`)** + LOS 24
 
 ## Installation
-1. Run **LineageOS 24.0** (tested on nightly **20261122**)
+1. Run **LineageOS 24.0** (kernel pin matches nightly **20261227**, `5.15.223-gf9afcff656de`)
 2. Download the matching release from [Releases](../../releases) (Nova vs Kaze tag)
 3. Keep a **stock `boot.img`** from your LOS nightly for rollback
 4. Flash the **AnyKernel3** zip via TWRP / Lineage recovery / **fastbootd**
@@ -44,7 +44,7 @@
 2. Choose branch:
    - **`main`** → KazeSU (no variant picker; SusFS / LTO / ZRAM / BBG toggles)
    - **`nova`** → SukiSU Nova workflow inputs
-3. Recommended `main` inputs: SusFS **on**, LTO Full **on**, ZRAM/BBG **off**, version e.g. `v1.0.5-kaze-susfs`
+3. Recommended `main` inputs: SusFS **on**, LTO Full **on**, ZRAM/BBG **off**, version e.g. `v1.0.6-kaze-susfs`
 4. Artifacts: `AnyKernel3-pdx234-kaze.zip`, `Image-pdx234`, `build-info-pdx234.txt`
 
 ```powershell
@@ -53,7 +53,7 @@ gh workflow run release.yml --ref main `
   -f enable_zram=false `
   -f enable_bbg=false `
   -f enable_lto_full=true `
-  -f release_version=v1.0.5-kaze-susfs
+  -f release_version=v1.0.6-kaze-susfs
 ```
 
 ## Credits, Acknowledgments & Thanks

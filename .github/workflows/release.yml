@@ -26,21 +26,21 @@ on:
       release_version:
         description: 'Release Version'
         required: true
-        default: 'v1.0.5-kaze-susfs'
+        default: 'v1.0.6-kaze-susfs'
         type: string
 
 env:
   AOSP_TOOLCHAIN_BRANCH: android16
-  # Match LOS 20261122 stock (Android 15071444 / clang 22.0.2 based on r596125).
+  # Match LOS 20261227 stock (Android 15071444 / clang 22.0.2 based on r596125).
   # Googlesource +archive truncates (~782M of ~1.09G) → use GitHub release mirror.
   AOSP_CLANG_VERSION: r596125
   AOSP_CLANG_URL: https://github.com/bachnxuan/aosp_clang_mirror/releases/download/clang-r596125-15071444/clang-r596125.tar.gz
   AOSP_CLANG_URL_FALLBACK: https://github.com/bachnxuan/aosp_clang_mirror/releases/download/clang-r596125-15241605/clang-r596125.tar.gz
   AOSP_CLANG_MIN_BYTES: 1000000000
-  # Exact stock UTS suffix (uname 5.15.211-gdb39b3851f98) — NOT Kingo-style android13-5.15-…
-  KERNEL_LOCALVERSION: gdb39b3851f98
-  # Pin to stock boot commit (uname 5.15.211-gdb39b3851f98), not tip of lineage-24.0
-  KERNEL_REF: db39b3851f981d5ef933437758e662cfa272a007
+  # Exact stock UTS suffix (uname 5.15.223-gf9afcff656de) — NOT Kingo-style android13-5.15-…
+  KERNEL_LOCALVERSION: gf9afcff656de
+  # Pin to stock boot commit of lineage-24.0-20261227 (uname 5.15.223-gf9afcff656de)
+  KERNEL_REF: f9afcff656deb272cac24230a355795e9dff5ed2
   ANDROID_VERSION: android13
   KERNEL_VERSION: 5.15
   # KazeSU release tag (manager APK versionCode 35418)
@@ -632,7 +632,7 @@ jobs:
         run: |
           echo "--- Kernel Version String ---" | tee -a ../error-log-${{ matrix.device }}.txt
           DEFCONFIG="arch/arm64/configs/${{ matrix.device }}_defconfig"
-          # Exact stock vermagic: 5.15.211-gdb39b3851f98 (no android13-5.15- prefix, no +)
+          # Exact stock vermagic: 5.15.223-gf9afcff656de (no android13-5.15- prefix, no +)
           FEATURES="${{ env.KERNEL_LOCALVERSION }}"
 
           sed -i 's/CONFIG_LOCALVERSION_AUTO=y/CONFIG_LOCALVERSION_AUTO=n/' "$DEFCONFIG"
