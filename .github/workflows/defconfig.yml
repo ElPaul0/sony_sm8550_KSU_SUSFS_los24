@@ -187,7 +187,7 @@ jobs:
           name: defconfigs
           path: arch/arm64/configs/pdx*_defconfig
 
-      - name: Replace defconfigs on main branch
+      - name: Replace defconfigs on the current branch
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -199,7 +199,7 @@ jobs:
 
           if ! git diff --cached --quiet; then
             git commit -m "chore(defconfigs): Update latest defconfigs for pdx234 pdx237"
-            git push origin HEAD:main
+            git push origin "HEAD:${GITHUB_REF_NAME}"
           else
             echo "No changes to defconfigs, nothing to push"
           fi
