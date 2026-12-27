@@ -352,16 +352,22 @@ jobs:
               echo "ℹ KSU_SUSFS already in Kaze Kconfig" | tee -a "$LOG"
             else
               sed 's/\r$//' "$FRAG" > /tmp/kaze_susfs_kconfig.fragment
-              # Insert SusFS submenu just before the outer KernelSU endmenu
+              # Insert SusFS submenu just before the outer KernelSU endmenu.
+              # v1.0.2 has an earlier endmenu for the manual-hook helpers; the first
+              # endmenu would hide SUSFS whenever tracepoint hooks are selected.
               awk '
-                BEGIN { inserted=0 }
-                /^endmenu$/ && inserted==0 {
-                  while ((getline line < "/tmp/kaze_susfs_kconfig.fragment") > 0) print line
-                  close("/tmp/kaze_susfs_kconfig.fragment")
-                  inserted=1
+                { lines[NR] = $0 }
+                /^endmenu$/ { last = NR }
+                END {
+                  if (last == 0) exit 2
+                  for (i = 1; i <= NR; i++) {
+                    if (i == last) {
+                      while ((getline line < "/tmp/kaze_susfs_kconfig.fragment") > 0) print line
+                      close("/tmp/kaze_susfs_kconfig.fragment")
+                    }
+                    print lines[i]
+                  }
                 }
-                { print }
-                END { if (inserted==0) exit 2 }
               ' "$KCFG" > /tmp/Kconfig.kaze.susfs \
                 || { echo "✗ ERROR: failed to inject SusFS Kconfig menu" | tee -a "$LOG"; exit 1; }
               mv /tmp/Kconfig.kaze.susfs "$KCFG"
