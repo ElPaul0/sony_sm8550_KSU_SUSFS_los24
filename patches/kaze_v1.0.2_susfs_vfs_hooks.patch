@@ -429,19 +429,25 @@ index 2ebda3f..515a8e6 100644
  
  /*
   * Manual-hook variant used by the LSM file_permission helper and by kernels
-@@ -571,7 +593,11 @@ static long ksu_sys_read(const struct pt_regs *regs)
-     char __user **buf_ptr = (char __user **)&PT_REGS_PARM2(regs);
-     size_t *count_ptr = (size_t *)&PT_REGS_PARM3(regs);
- 
+@@ -571,8 +593,13 @@ static long ksu_sys_read(const struct pt_regs *regs)
+     unsigned int fd = PT_REGS_SYSCALL_PARM1(regs);
+-    char __user **buf_ptr = (char __user **)&PT_REGS_PARM2(regs);
+-    size_t *count_ptr = (size_t *)&PT_REGS_PARM3(regs);
+-
+-    ksu_handle_sys_read(fd, buf_ptr, count_ptr);
 +#ifdef CONFIG_KSU_SUSFS
 +    ksu_handle_sys_read(fd);
 +#else
-     ksu_handle_sys_read(fd, buf_ptr, count_ptr);
++    {
++        char __user **buf_ptr = (char __user **)&PT_REGS_PARM2(regs);
++        size_t *count_ptr = (size_t *)&PT_REGS_PARM3(regs);
++        ksu_handle_sys_read(fd, buf_ptr, count_ptr);
++    }
 +#endif
      return orig_sys_read(regs);
  }
  #endif
-@@ -684,10 +710,42 @@ void ksu_stop_input_hook_runtime(void)
+@@ -684,10 +711,42 @@ void ksu_stop_input_hook_runtime(void)
          return;
      }
      input_hook_stopped = true;
