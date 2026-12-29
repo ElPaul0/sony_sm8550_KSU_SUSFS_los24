@@ -1,9 +1,9 @@
 {
-  "susfs_sha": "dda7ee78c6855d6ebb21bea169ec067ff5286885",
+  "susfs_sha": "021f562eae9356e5997d55a6682618231adcc276",
   "kernel_version": "5.15.223-gf9afcff656de",
   "nightly": "20261227",
   "boot_sha256": "a189e66487f06665ba8d5d50ea3439fd015f5837e1eebf9770f8e9683818344c",
   "notified_kaze": "",
-  "notified_susfs": "021f562eae9356e5997d55a6682618231adcc276",
+  "notified_susfs": "",
   "notified_kernel": ""
 }
