@@ -244,6 +244,8 @@ jobs:
           # ShirkNeko/susfs4ksu is no longer public — simonpunk is the primary VFS source.
           # Kaze manager/ksud have SusFS UI, but kernel still needs these patches + ABI restore.
           git clone --depth=1 https://gitlab.com/simonpunk/susfs4ksu.git -b "$SUSFS_BRANCH" 2>&1 | tee -a error-log-${{ matrix.device }}.txt
+          SUSFS_SHA="$(git -C susfs4ksu rev-parse HEAD)"
+          echo "SUSFS_SHA: $SUSFS_SHA" | tee -a error-log-${{ matrix.device }}.txt
 
           git clone --depth=1 https://github.com/WildKernels/kernel_patches.git 2>&1 | tee -a error-log-${{ matrix.device }}.txt &
           git clone https://github.com/SukiSU-Nova/SukiSU_patch.git 2>&1 | tee -a error-log-${{ matrix.device }}.txt &
@@ -816,6 +818,10 @@ jobs:
           echo "Kernel Ref: ${{ env.KERNEL_REF }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "Localversion: -${{ env.KERNEL_LOCALVERSION }}" | tee -a build-info-${{ matrix.device }}.txt
 
+          if [ -d susfs4ksu/.git ]; then
+            echo "SUSFS_SHA: $(git -C susfs4ksu rev-parse HEAD)" | tee -a build-info-${{ matrix.device }}.txt
+          fi
+
           # Extract SUSFS version from build log
           if [ -f "kernel/build.log" ]; then
             SUSFS_VER=$(grep -oP "SUSFS_VERSION: \Kv[0-9]+\.[0-9]+\.[0-9]+" kernel/build.log | head -1 || echo "unknown")
@@ -890,6 +896,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download build artifacts for pdx234
         uses: actions/download-artifact@v4
         with:
@@ -1018,3 +1027,23 @@ jobs:
           echo "Release created successfully!"
           echo "URL: https://github.com/${{ github.repository }}/releases/tag/${{ env.RELEASE_TAG }}"
           echo "Devices included: pdx234 (Xperia 1 V)"
+
+      - name: Record watcher state after successful release
+        if: ${{ github.event.inputs.enable_susfs == 'true' }}
+        run: |
+          SUSFS_SHA="$(grep -oP 'SUSFS_SHA: \K[0-9a-f]{40}' artifacts/pdx234/build-info-pdx234.txt | head -1 || true)"
+          if [ -z "$SUSFS_SHA" ]; then
+            echo "SUSFS_SHA missing from build-info; watcher state left unchanged"
+            exit 1
+          fi
+          python3 .github/scripts/record-watcher-build.py "$SUSFS_SHA"
+          if git diff --quiet -- .github/watcher-state.json; then
+            echo "watcher state unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/watcher-state.json
+          git commit -m "chore(watcher): record SusFS built by ${{ env.RELEASE_TAG }}"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
