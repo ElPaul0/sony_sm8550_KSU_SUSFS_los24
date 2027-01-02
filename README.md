@@ -9,7 +9,7 @@
 
 ## Requirements
 - **ROM**: LineageOS 24.0 (Android 17 / API 37)
-- **Device**: Sony Xperia 1 V (`pdx234`) / Sony Xperia 5 V (`pdx237` — defconfig ready, not actively tested yet)
+- **Device**: Sony Xperia 1 V (`pdx234`) / Sony Xperia 5 V (`pdx237` — built in CI, not yet validated on device)
 - **Recovery**: [TWRP](https://xdaforums.com/t/recovery-unofficial-updated-teamwin-recovery-project-3-7-1-for-xperia-1v-03-20-2024.4662645/) **or** Lineage recovery / **fastbootd**
 
 ## Features (`main`)
@@ -44,16 +44,16 @@
 2. Choose branch:
    - **`main`** → KazeSU (no variant picker; SusFS / LTO / ZRAM / BBG toggles)
    - **`nova`** → SukiSU Nova workflow inputs
-3. Recommended `main` inputs: SusFS **on**, LTO Full **on**, ZRAM/BBG **off**, version e.g. `v1.0.6-kaze-susfs`
-4. Artifacts: `AnyKernel3-pdx234-kaze.zip`, `Image-pdx234`, `build-info-pdx234.txt`
+3. Recommended `main` inputs: SusFS **on**, LTO Full **on**, ZRAM/BBG **off**. The version is incremented automatically (`v1.0.9`, then `v1.0.10`, …).
+4. Release title example: `v1.0.9 · pdx234 + pdx237 · KazeSU v1.0.2 · SusFS v2.4.0`
+5. Artifacts: `AnyKernel3-pdx234-v1.0.9-kaze.zip`, `AnyKernel3-pdx237-v1.0.9-kaze.zip`, plus `Image-*` and `build-info-*`
 
 ```powershell
 gh workflow run release.yml --ref main `
   -f enable_susfs=true `
   -f enable_zram=false `
   -f enable_bbg=false `
-  -f enable_lto_full=true `
-  -f release_version=v1.0.6-kaze-susfs
+  -f enable_lto_full=true
 ```
 
 ## Credits, Acknowledgments & Thanks

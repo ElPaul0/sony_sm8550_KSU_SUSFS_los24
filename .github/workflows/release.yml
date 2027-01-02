@@ -1,4 +1,5 @@
 name: Release
+run-name: KazeSU · pdx234 + pdx237
 
 on:
   workflow_dispatch:
@@ -23,11 +24,6 @@ on:
         required: true
         default: true
         type: boolean
-      release_version:
-        description: 'Release Version'
-        required: true
-        default: 'v1.0.6-kaze-susfs'
-        type: string
 
 env:
   AOSP_TOOLCHAIN_BRANCH: android16
@@ -49,14 +45,34 @@ env:
   BUILD_SLUG: kaze
 
 jobs:
+  prepare:
+    name: Prepare version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Compute next release version
+        id: version
+        run: python3 .github/scripts/next-release-version.py --github-output "$GITHUB_OUTPUT"
+
   build:
-    name: Build ${{ matrix.device }}
+    name: Build ${{ matrix.device }} ${{ needs.prepare.outputs.version }}
+    needs: prepare
     permissions: { contents: write }
     runs-on: ubuntu-latest
     timeout-minutes: 240
     strategy:
       matrix:
-        device: [pdx234]
+        device: [pdx234, pdx237]
       fail-fast: false
     steps:
       - name: Maximize Build Space
@@ -810,7 +826,7 @@ jobs:
           echo "LTO Full: ${{ github.event.inputs.enable_lto_full }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "KazeSU Pin: ${{ env.KAZE_PIN }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "KSU VersionCode Lock: ${{ env.KSU_MANAGER_VERSION_CODE }}" | tee -a build-info-${{ matrix.device }}.txt
-          echo "Release Version: ${{ github.event.inputs.release_version }}" | tee -a build-info-${{ matrix.device }}.txt
+          echo "Release Version: ${{ needs.prepare.outputs.version }}-kaze-susfs" | tee -a build-info-${{ matrix.device }}.txt
           echo "Build Date: $(date -u)" | tee -a build-info-${{ matrix.device }}.txt
           echo "Kernel Version: ${{ env.KERNEL_VERSION }}" | tee -a build-info-${{ matrix.device }}.txt
           echo "Android Version: ${{ env.ANDROID_VERSION }}" | tee -a build-info-${{ matrix.device }}.txt
@@ -889,9 +905,9 @@ jobs:
           overwrite: true
 
   release:
-    name: Create Release
+    name: Create Release ${{ needs.prepare.outputs.version }}
     runs-on: ubuntu-latest
-    needs: build
+    needs: [prepare, build]
     if: success()
     permissions:
       contents: write
@@ -905,15 +921,25 @@ jobs:
           name: kernel-pdx234-${{ env.BUILD_SLUG }}
           path: artifacts/pdx234
 
+      - name: Download build artifacts for pdx237
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-pdx237-${{ env.BUILD_SLUG }}
+          path: artifacts/pdx237
+
       - name: Prepare release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p release-assets
+          VERSION="${{ needs.prepare.outputs.version }}"
 
-          cp artifacts/pdx234/Image-pdx234 release-assets/Image-pdx234
-          cp artifacts/pdx234/build-info-pdx234.txt release-assets/build-info-pdx234.txt
-          cp artifacts/pdx234/AnyKernel3-pdx234-*.zip release-assets/
+          for DEVICE in pdx234 pdx237; do
+            cp "artifacts/${DEVICE}/Image-${DEVICE}" "release-assets/Image-${DEVICE}"
+            cp "artifacts/${DEVICE}/build-info-${DEVICE}.txt" "release-assets/build-info-${DEVICE}.txt"
+            cp "artifacts/${DEVICE}/AnyKernel3-${DEVICE}-${{ env.BUILD_SLUG }}.zip" \
+              "release-assets/AnyKernel3-${DEVICE}-${VERSION}-${{ env.BUILD_SLUG }}.zip"
+          done
 
           # Official KazeSU manager matching KAZE_PIN / versionCode lock
           MGR_REPO="KazeSU/KazeSU"
@@ -935,7 +961,8 @@ jobs:
       - name: Generate release tag and notes
         id: release_info
         run: |
-          TAG="multi-device-${{ github.event.inputs.release_version }}"
+          VERSION="${{ needs.prepare.outputs.version }}"
+          TAG="${{ needs.prepare.outputs.tag }}"
           echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
 
           SUSFS_VERSION="v2.1.0"
@@ -949,16 +976,17 @@ jobs:
           VARIANT_FEATURE="KazeSU ${{ env.KAZE_PIN }} (versionCode ${{ env.KSU_MANAGER_VERSION_CODE }})"
           MANAGER_REPO="https://github.com/KazeSU/KazeSU"
 
-          RELEASE_NAME="pdx234 Kernel: KazeSU & SUSFS ${SUSFS_VERSION}"
+          RELEASE_NAME="${VERSION} · pdx234 + pdx237 · KazeSU ${{ env.KAZE_PIN }} · SusFS ${SUSFS_VERSION}"
           echo "RELEASE_NAME<<EOF" >> $GITHUB_ENV
           echo "$RELEASE_NAME" >> $GITHUB_ENV
           echo "EOF" >> $GITHUB_ENV
 
           cat > release-notes.md << EOF
-          This release includes **KazeSU** for Sony Xperia 1 V on LineageOS 24 (stock sm8550 kernel pin).
+          This release includes **KazeSU** for Sony Xperia 1 V and Xperia 5 V on LineageOS 24 (stock sm8550 kernel pin).
 
           ## Supported Devices:
           - **pdx234** - Sony Xperia 1 V
+          - **pdx237** - Sony Xperia 5 V (built, not yet validated on device)
 
           Features:
           -> ${VARIANT_FEATURE}
@@ -974,11 +1002,13 @@ jobs:
           - Based on LineageOS android_kernel_sony_sm8550 @ ${{ env.KERNEL_REF }}
           - Prefer [Horizon Kernel Flasher](https://github.com/libxzr/HorizonKernelFlasher) over Kernel Flasher for AK3
           - Install the bundled KazeSU manager APK (must match versionCode ${{ env.KSU_MANAGER_VERSION_CODE }})
+          - Flash only the zip matching your device
 
           </details>
 
           ## Downloads:
-          - **pdx234 (Xperia 1 V)**: AnyKernel3-pdx234-*.zip
+          - **pdx234 (Xperia 1 V)**: AnyKernel3-pdx234-${VERSION}-kaze.zip
+          - **pdx237 (Xperia 5 V)**: AnyKernel3-pdx237-${VERSION}-kaze.zip
 
           Manager:
           -> ${MANAGER_REPO}/releases/tag/${{ env.KAZE_PIN }}
@@ -988,11 +1018,11 @@ jobs:
 
           Build compiled with:
           - **KernelSU Variant**: KazeSU ${{ env.KAZE_PIN }}
-          - **Devices**: Sony Xperia 1 V (pdx234)
+          - **Devices**: Sony Xperia 1 V (pdx234), Sony Xperia 5 V (pdx237)
           - **Base Kernel**: 5.15
           - **Android Version**: LineageOS 24 (kernel android13-5.15 base)
           - **Clang Version**: ${{ env.AOSP_CLANG_VERSION }}
-          - **Release Version**: ${{ github.event.inputs.release_version }}
+          - **Release Version**: ${VERSION}-kaze-susfs
           - **Build Date**: $(date -u '+%Y-%m-%d %H:%M:%S UTC')
           - **Workflow Run**: [#${{ github.run_number }}](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})
 
@@ -1026,7 +1056,7 @@ jobs:
         run: |
           echo "Release created successfully!"
           echo "URL: https://github.com/${{ github.repository }}/releases/tag/${{ env.RELEASE_TAG }}"
-          echo "Devices included: pdx234 (Xperia 1 V)"
+          echo "Devices included: pdx234 (Xperia 1 V), pdx237 (Xperia 5 V)"
 
       - name: Record watcher state after successful release
         if: ${{ github.event.inputs.enable_susfs == 'true' }}
