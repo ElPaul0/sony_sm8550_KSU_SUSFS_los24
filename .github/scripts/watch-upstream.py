@@ -75,6 +75,19 @@ def latest_boot() -> tuple[str, str, str]:
     return date, boot["url"], boot["sha256"]
 
 
+def report_source(name: str, local: str, latest: str, current: bool, already_notified: bool) -> None:
+    print(f"=== {name} ===")
+    print(f"local:  {local}")
+    print(f"latest: {latest}")
+    if current:
+        print("status: up to date")
+    else:
+        print("status: latest version found")
+        if already_notified:
+            print("note: already notified for this version")
+    print()
+
+
 def notify(title: str, body: str) -> None:
     topic = os.environ.get("NTFY_TOPIC", "").strip()
     if not topic:
@@ -125,7 +138,9 @@ def main() -> int:
 
     nightly, boot_url, boot_sha = latest_boot()
     kernel_version = state.get("kernel_version", "")
-    if nightly != state.get("nightly"):
+    previous_kernel = kernel_version
+    previous_nightly = state.get("nightly", "")
+    if nightly != previous_nightly:
         image = http_bytes(boot_url)
         import hashlib
 
@@ -150,29 +165,66 @@ def main() -> int:
         state["nightly"] = nightly
         state["kernel_version"] = kernel_version
         state["boot_sha256"] = boot_sha
-    else:
-        print(f"nightly unchanged: {nightly}")
 
-    print(f"kaze latest={kaze_tag} pin={pins['kaze']}")
-    print(f"susfs tip={susfs_sha}")
-    print(f"kernel={kernel_version} nightly={nightly}")
+    kaze_current = kaze_tag == pins["kaze"]
+    susfs_current = susfs_sha == state.get("susfs_sha")
+    kernel_current = pins["localversion"] in kernel_version
+
+    report_source(
+        "KazeSU",
+        pins["kaze"],
+        kaze_tag,
+        kaze_current,
+        (not kaze_current) and kaze_tag == state.get("notified_kaze"),
+    )
+    report_source(
+        "SusFS gki-android13-5.15",
+        state.get("susfs_sha", ""),
+        f"{susfs_sha} — {susfs_title}",
+        susfs_current,
+        (not susfs_current) and susfs_sha == state.get("notified_susfs"),
+    )
+    report_source(
+        "LOS kernel pdx234",
+        f"{previous_kernel} (nightly {previous_nightly}, pin -{pins['localversion']})",
+        f"{kernel_version} (nightly {nightly})",
+        kernel_current,
+        (not kernel_current) and kernel_version == state.get("notified_kernel"),
+    )
+
+    print("=== Conclusion ===")
+    stale = [
+        name
+        for name, current in (
+            ("KazeSU", kaze_current),
+            ("SusFS", susfs_current),
+            ("LOS kernel", kernel_current),
+        )
+        if not current
+    ]
+    if not stale:
+        print("all sources up to date")
+        print("notification: none")
+    else:
+        print("latest version found: " + ", ".join(stale))
+        if changes:
+            body = "\n\n".join(changes)
+            body += "\n\nPas de rebuild automatique. Verifier les patches avant de relancer le kernel."
+            if os.environ.get("WATCH_DRY_RUN") == "1":
+                print("notification: skipped (dry-run)")
+            else:
+                notify("Kernel: mise a jour disponible", body)
+                print("notification: sent")
+        else:
+            print("notification: none, already sent for the current latest version")
 
     if changes:
-        body = "\n\n".join(changes)
-        body += "\n\nPas de rebuild automatique. Verifier les patches avant de relancer le kernel."
-        print(body)
-        if os.environ.get("WATCH_DRY_RUN") == "1":
-            print("dry-run: notification skipped")
-        else:
-            notify("Kernel: mise a jour disponible", body)
         if kaze_tag != pins["kaze"]:
             state["notified_kaze"] = kaze_tag
         if susfs_sha != state.get("susfs_sha"):
             state["notified_susfs"] = susfs_sha
         if kernel_version and pins["localversion"] not in kernel_version:
             state["notified_kernel"] = kernel_version
-    else:
-        print("no rebuild signal")
 
     STATE_PATH.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
     return 0
