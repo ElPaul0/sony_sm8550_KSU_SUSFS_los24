@@ -5,5 +5,19 @@
   "boot_sha256": "a189e66487f06665ba8d5d50ea3439fd015f5837e1eebf9770f8e9683818344c",
   "notified_kaze": "",
   "notified_susfs": "",
-  "notified_kernel": ""
+  "notified_kernel": "",
+  "devices": {
+    "pdx234": {
+      "kernel_version": "5.15.223-gf9afcff656de",
+      "nightly": "20261227",
+      "boot_sha256": "a189e66487f06665ba8d5d50ea3439fd015f5837e1eebf9770f8e9683818344c",
+      "notified_kernel": ""
+    },
+    "pdx237": {
+      "kernel_version": "5.15.223-gf9afcff656de",
+      "nightly": "20261230",
+      "boot_sha256": "ac8c6125994e603ed495ff3535b29b7604759dfa8e41638d04f1616e9b96bba7",
+      "notified_kernel": ""
+    }
+  }
 }
